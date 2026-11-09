@@ -20,7 +20,6 @@ const ROOM_COLUMNS = [
 	{ key: "number", label: "Номер", sortable: true },
 	{ key: "hotel_name", label: "Гостиница", sortable: true },
 	{ key: "floor", label: "Этаж", sortable: true },
-	{ key: "class_name", label: "Тип", sortable: true },
 	{ key: "capacity", label: "Мест", sortable: true },
 	{ key: "amenity_ids", label: "Удобства" },
 ]
@@ -42,7 +41,6 @@ const loading = ref(true)
 // Фильтры вкладки «Номера»
 const roomQuery = ref("")
 const roomHotel = ref("")
-const roomClass = ref("")
 
 async function loadAll() {
 	;[hotels.value, rooms.value, amenities.value, mapStats.value] = await Promise.all([
@@ -60,12 +58,10 @@ const visibleRooms = computed(() => {
 	const q = roomQuery.value.trim().toLowerCase()
 	return rooms.value.filter((r) => {
 		if (roomHotel.value && String(r.hotel_id) !== String(roomHotel.value)) return false
-		if (roomClass.value && r.class_name !== roomClass.value) return false
 		if (!q) return true
-		return [r.number, r.class_name, r.description].filter(Boolean).some((v) => String(v).toLowerCase().includes(q))
+		return [r.number, r.description].filter(Boolean).some((v) => String(v).toLowerCase().includes(q))
 	})
 })
-const roomClassOptions = computed(() => [...new Set(rooms.value.map((r) => r.class_name).filter(Boolean))])
 const amenityById = computed(() => new Map(amenities.value.map((a) => [a.id, a])))
 onMounted(async () => {
 	try {
@@ -326,10 +322,6 @@ async function removeImg(m, img) {
 	m.images = (m.images || []).filter((x) => x.id !== img.id)
 }
 
-const classes = ref([])
-onMounted(async () => {
-	classes.value = await api("/classes")
-})
 </script>
 
 <template>
@@ -395,10 +387,6 @@ onMounted(async () => {
 					<option value="">Все дома</option>
 					<option v-for="h in hotels" :key="h.id" :value="h.id">{{ h.name }}</option>
 				</Select>
-				<Select v-model="roomClass" style="width: auto">
-					<option value="">Все типы</option>
-					<option v-for="c in roomClassOptions" :key="c" :value="c">{{ c }}</option>
-				</Select>
 				<span class="muted rcount">{{ visibleRooms.length }} из {{ rooms.length }}</span>
 			</Card>
 
@@ -419,7 +407,6 @@ onMounted(async () => {
 					</div>
 				</template>
 				<template #cell-floor="{ value }">{{ value ?? "—" }}</template>
-				<template #cell-class_name="{ value }"><Chip v-if="value">{{ value }}</Chip><span v-else class="muted">—</span></template>
 				<template #cell-capacity="{ value }"><span class="nowrap"><Icon name="bed" size="0.9rem" /> {{ value }}</span></template>
 				<template #cell-amenity_ids="{ row }">
 					<div class="ramen">
@@ -548,7 +535,7 @@ onMounted(async () => {
 		<!-- Drawer номера -->
 		<Drawer v-if="roomModal" :title="roomModal.id ? 'Номер № ' + roomModal.number : 'Новый номер'" @close="roomModal = null">
 			<Field v-if="!roomModal.id" label="Гостиница"><Select v-model="roomModal.hotel_id"><option v-for="h in hotels" :key="h.id" :value="h.id">{{ h.name }}</option></Select></Field>
-			<div class="two"><Field label="Номер"><Input v-model="roomModal.number" /></Field><Field label="Тип"><Select v-model="roomModal.class_id"><option value="">—</option><option v-for="c in classes" :key="c.id" :value="c.id">{{ c.name }}</option></Select></Field></div>
+			<Field label="Номер"><Input v-model="roomModal.number" /></Field>
 			<div class="two"><Field label="Этаж"><Input v-model="roomModal.floor" type="number" /></Field><Field label="Кол-во мест"><Input v-model="roomModal.capacity" type="number" /></Field></div>
 			<Field label="Описание"><Textarea v-model="roomModal.description" :rows="2" /></Field>
 			<Field label="Удобства номера">

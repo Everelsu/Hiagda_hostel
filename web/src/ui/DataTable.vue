@@ -1,7 +1,10 @@
 <script setup>
-import { ref, computed, watch } from "vue"
+import { ref, computed, watch, nextTick } from "vue"
 import Icon from "@/components/Icon.vue"
 import EmptyState from "./EmptyState.vue"
+import Modal from "@/components/Modal.vue"
+import Input from "./Input.vue"
+import Button from "./Button.vue"
 
 const props = defineProps({
 	columns: { type: Array, default: () => [] },
@@ -29,6 +32,22 @@ function toggleSort(col) {
 }
 
 const page = ref(0)
+const jumpOpen = ref(false)
+const jumpTo = ref(1)
+const jumpInput = ref(null)
+async function openJump() {
+	jumpTo.value = page.value + 1
+	jumpOpen.value = true
+	await nextTick()
+	jumpInput.value?.focus()
+	jumpInput.value?.select()
+}
+function jump() {
+	const n = Number(jumpTo.value)
+	if (!Number.isInteger(n) || n < 1 || n > pages.value) return jumpInput.value?.focus()
+	page.value = n - 1
+	jumpOpen.value = false
+}
 const pages = computed(() => (props.pageSize ? Math.max(1, Math.ceil(sorted.value.length / props.pageSize)) : 1))
 const visible = computed(() => (props.pageSize ? sorted.value.slice(page.value * props.pageSize, (page.value + 1) * props.pageSize) : sorted.value))
 // Новый фильтр или поиск — снова с первой страницы
@@ -103,11 +122,19 @@ const sorted = computed(() => {
 			<span class="k-pager__grow" />
 			<button type="button" class="k-pager__btn" :disabled="page === 0" aria-label="Назад" @click="page--"><Icon name="chevron-left" /></button>
 			<template v-for="p in pageNums" :key="p">
-				<span v-if="typeof p === 'string'" class="k-pager__gap">…</span>
-				<button v-else type="button" class="k-pager__btn" :class="{ on: p === page }" @click="page = p">{{ p + 1 }}</button>
+				<button v-if="typeof p === 'string'" type="button" class="k-pager__btn" aria-label="Перейти к странице" aria-haspopup="dialog" @click="openJump">…</button>
+				<button v-else type="button" class="k-pager__btn" :class="{ on: p === page }" :aria-current="p === page ? 'page' : undefined" @click="page = p">{{ p + 1 }}</button>
 			</template>
 			<button type="button" class="k-pager__btn" :disabled="page >= pages - 1" aria-label="Вперёд" @click="page++"><Icon name="chevron-right" /></button>
 		</div>
+		<Teleport to="body">
+			<Modal v-if="jumpOpen" title="Перейти к странице" role="dialog" aria-modal="true" aria-label="Перейти к странице" @close="jumpOpen = false">
+				<form @submit.prevent="jump">
+					<label class="k-pager__field"><span>Номер страницы от 1 до {{ pages }}</span><Input ref="jumpInput" v-model="jumpTo" type="number" min="1" :max="pages" step="1" required /></label>
+					<div class="k-pager__jump-actions"><Button variant="ghost" @click="jumpOpen = false">Отмена</Button><Button type="submit" variant="primary">Перейти</Button></div>
+				</form>
+			</Modal>
+		</Teleport>
 	</div>
 </template>
 
@@ -221,10 +248,8 @@ const sorted = computed(() => {
 	opacity: 0.35;
 	cursor: default;
 }
-.k-pager__gap {
-	color: var(--color-secondary);
-	padding: 0 2px;
-}
+.k-pager__field { display: grid; gap: var(--gap-sm); }
+.k-pager__jump-actions { display: flex; justify-content: flex-end; gap: var(--gap-sm); margin-top: var(--gap-lg); }
 @keyframes k-shimmer {
 	0% {
 		background-position: 100% 50%;

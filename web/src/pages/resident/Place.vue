@@ -198,7 +198,6 @@ const short = (d) => (d ? new Date(d + "T00:00:00").toLocaleDateString("ru-RU", 
 					<dl class="room-card__specs">
 						<div><dt>Дом</dt><dd>{{ pl.hotel_name }}</dd></div>
 						<div v-if="room.floor != null"><dt>Этаж</dt><dd>{{ room.floor }}</dd></div>
-						<div v-if="room.class_name"><dt>Тип</dt><dd>{{ room.class_name }}</dd></div>
 						<div><dt>Живёте</dt><dd>{{ short(pl.date_from) }} → {{ short(pl.date_to) }}</dd></div>
 					</dl>
 				</div>

@@ -1,7 +1,6 @@
 <script setup>
 /**
- * Справочники — три словаря, на которых держится вся система:
- * типы номеров, цветовые статусы брони и каталог удобств.
+ * Справочники: цветовые статусы брони и каталог удобств.
  * Добавление и правка — в одном окне: кнопка «+» в шапке или клик по плитке.
  */
 import { ref, onMounted, computed, nextTick } from "vue"
@@ -17,8 +16,7 @@ const auth = useAuthStore()
 const canEdit = auth.can("editor")
 const canAdmin = auth.can("admin")
 
-const tab = ref("classes")
-const classes = ref([])
+const tab = ref("statuses")
 const statuses = ref([])
 const amenities = ref([])
 const loading = ref(true)
@@ -60,14 +58,13 @@ const bookingStatuses = computed(() => statuses.value.filter((s) => s.kind !== "
 const systemStatuses = computed(() => statuses.value.filter((s) => s.kind === "system"))
 
 const tabs = computed(() => [
-	{ value: "classes", label: "Типы номеров", icon: "bed", count: classes.value.length },
 	{ value: "statuses", label: "Статусы брони", icon: "tag", count: bookingStatuses.value.length },
 	{ value: "amenities", label: "Удобства", icon: "armchair", count: amenities.value.length },
 ])
-const ADD_LABEL = { classes: "Тип номера", statuses: "Статус", amenities: "Удобство" }
+const ADD_LABEL = { statuses: "Статус", amenities: "Удобство" }
 
 async function reload() {
-	;[classes.value, statuses.value, amenities.value] = await Promise.all([api("/classes"), api("/statuses"), api("/amenities")])
+	;[statuses.value, amenities.value] = await Promise.all([api("/statuses"), api("/amenities")])
 }
 onMounted(async () => {
 	try {
@@ -78,7 +75,7 @@ onMounted(async () => {
 })
 
 /* ---------- окно добавления / правки ---------- */
-const form = ref(null) // { kind: class|status|amenity, id?, system?, ...поля }
+const form = ref(null) // { kind: status|amenity, id?, system?, ...поля }
 const formError = ref("")
 const saving = ref(false)
 const nameEl = ref(null)
@@ -86,7 +83,6 @@ const nameEl = ref(null)
 async function openForm(kind, item = null) {
 	if (!canEdit) return
 	formError.value = ""
-	if (kind === "class") form.value = { kind, id: item?.id, name: item?.name || "" }
 	if (kind === "status")
 		form.value = {
 			kind,
@@ -102,11 +98,11 @@ async function openForm(kind, item = null) {
 	await nextTick()
 	nameEl.value?.focus()
 }
-const openAdd = () => openForm({ classes: "class", statuses: "status", amenities: "amenity" }[tab.value])
+const openAdd = () => openForm({ statuses: "status", amenities: "amenity" }[tab.value])
 const formTitle = computed(() => {
 	const f = form.value
 	if (!f) return ""
-	const what = { class: "тип номера", status: f.system ? "состояние" : "статус брони", amenity: "удобство" }[f.kind]
+	const what = { status: f.system ? "состояние" : "статус брони", amenity: "удобство" }[f.kind]
 	return f.id ? `Изменить ${what}` : `Новый ${what}`.replace("Новый удобство", "Новое удобство")
 })
 // Какие стадии уже заняты другими статусами — показываем, что привязка переедет
@@ -122,7 +118,6 @@ async function saveForm() {
 	formError.value = ""
 	try {
 		const name = f.name.trim()
-		if (f.kind === "class") f.id ? await put("/classes/" + f.id, { name }) : await post("/classes", { name })
 		if (f.kind === "status") {
 			const body = { name, color: f.color, sort: f.sort, ...(f.system ? {} : { stage: f.stage || null }) }
 			f.id ? await put("/statuses/" + f.id, body) : await post("/statuses", body)
@@ -169,28 +164,8 @@ async function remove(item, path, what) {
 
 		<Tabs v-model="tab" :options="tabs" />
 
-		<!-- ТИПЫ НОМЕРОВ -->
-		<template v-if="tab === 'classes'">
-			<p class="lead">Тип номера — категория вроде «Одноместный» или «Двухместный». По нему фильтруются календарь броней и поиск свободных мест.</p>
-			<Card v-if="!loading && !classes.length">
-				<EmptyState icon="bed" title="Типов пока нет" text="Добавьте первый — например «Одноместный».">
-					<Button v-if="canEdit" variant="primary" icon="plus" @click="openForm('class')">Тип номера</Button>
-				</EmptyState>
-			</Card>
-			<div v-else class="tiles">
-				<button v-for="(c, i) in classes" :key="c.id" type="button" class="tile k-rise k-lift" :style="{ '--i': i }" :disabled="!canEdit" @click="openForm('class', c)">
-					<span class="tile__ico"><Icon name="bed" /></span>
-					<span class="tile__body">
-						<span class="tile__name">{{ c.name }}</span>
-						<span class="tile__sub">{{ c.used_count ? `${c.used_count} номеров` : "пока не используется" }}</span>
-					</span>
-					<Icon v-if="canEdit" name="pencil" class="tile__edit" />
-				</button>
-			</div>
-		</template>
-
 		<!-- СТАТУСЫ -->
-		<template v-else-if="tab === 'statuses'">
+		<template v-if="tab === 'statuses'">
 			<p class="lead">
 				Статус — это цвет ленты брони в календаре. Привязанный к состоянию ставится сам: оформили бронь —
 				«Ожидается заезд», нажали «Заселить» — лента перекрасилась. Без привязки — особые метки, их выбирают в брони вручную.
@@ -301,9 +276,9 @@ async function remove(item, path, what) {
 					variant="danger"
 					icon="trash"
 					@click="remove(
-						{ class: classes, status: statuses, amenity: amenities }[form.kind].find((x) => x.id === form.id),
-						{ class: '/classes/', status: '/statuses/', amenity: '/amenities/' }[form.kind],
-						{ class: 'Тип', status: 'Статус', amenity: 'Удобство' }[form.kind],
+						{ status: statuses, amenity: amenities }[form.kind].find((x) => x.id === form.id),
+						{ status: '/statuses/', amenity: '/amenities/' }[form.kind],
+						{ status: 'Статус', amenity: 'Удобство' }[form.kind],
 					)"
 				>
 					Удалить

@@ -155,7 +155,7 @@ function exportCsv() {
 					<span class="kpi__s">{{ d.totals.peak ? `${short(d.totals.peak.date)} · ${d.totals.peak.occupied} мест` : "—" }}</span>
 				</div>
 				<div class="kpi">
-					<span class="kpi__l">Койко-ночей</span>
+					<span class="kpi__l">Ночей проживания</span>
 					<b class="kpi__v">{{ num(d.totals.bedNights) }}</b>
 					<span class="kpi__s">из {{ num(d.totals.beds * d.days) }} возможных</span>
 				</div>
@@ -228,7 +228,7 @@ function exportCsv() {
 				<Card pad="lg" title="По гостиницам" subtitle="Средняя загрузка за период">
 					<EmptyState v-if="!d.byHotel.length" icon="building" text="Нет гостиниц" />
 					<table v-else class="tbl">
-						<thead><tr><th>Гостиница</th><th>Мест</th><th style="width: 40%">Загрузка</th><th class="r">Койко-ночей</th></tr></thead>
+						<thead><tr><th>Гостиница</th><th>Мест</th><th style="width: 40%">Загрузка</th><th class="r">Ночей проживания</th></tr></thead>
 						<tbody>
 							<tr v-for="h in d.byHotel" :key="h.id">
 								<td class="contrast b">{{ h.name }}</td>
@@ -240,7 +240,7 @@ function exportCsv() {
 					</table>
 				</Card>
 
-				<Card pad="lg" title="Организации" subtitle="Сколько человек и койко-ночей">
+				<Card pad="lg" title="Организации" subtitle="Сколько человек и ночей проживания">
 					<EmptyState v-if="!d.byCompany.length" icon="users" text="За период никто не проживал" />
 					<div v-for="c in d.byCompany" :key="c.name" class="hb">
 						<div class="hb__top"><span class="hb__name">{{ c.name }}</span><span class="muted">{{ c.people }} чел. · <b class="contrast">{{ num(c.bed_nights) }}</b></span></div>

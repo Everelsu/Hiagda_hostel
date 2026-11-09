@@ -10,9 +10,7 @@ import { FilterBar, Field, Input, Select, Button, Stat, Card, EmptyState, DateRa
 const auth = useAuthStore()
 const canEdit = auth.can("editor")
 const hotels = ref([])
-const classes = ref([])
 const hotelId = ref("")
-const classId = ref("")
 const from = ref(today())
 const to = ref(addDays(today(), 7))
 const result = ref(null)
@@ -23,7 +21,7 @@ const placement = ref(null)
 const nightsCount = computed(() => Math.max(0, nightsBetween(from.value, to.value)))
 
 onMounted(async () => {
-	;[hotels.value, classes.value] = await Promise.all([api("/hotels"), api("/classes")])
+	hotels.value = await api("/hotels")
 	search()
 })
 
@@ -32,7 +30,6 @@ async function search() {
 	try {
 		const qs = new URLSearchParams({ from: from.value, to: to.value })
 		if (hotelId.value) qs.set("hotel_id", hotelId.value)
-		if (classId.value) qs.set("class_id", classId.value)
 		result.value = await api("/availability?" + qs)
 	} finally {
 		loading.value = false
@@ -54,7 +51,6 @@ function onSaved() {
 		<FilterBar>
 			<Field label="Заезд — выезд"><DateRange v-model:from="from" v-model:to="to" style="min-width: 17rem" @change="search" /></Field>
 			<Field label="Гостиница"><Select v-model="hotelId" @change="search"><option value="">Все</option><option v-for="h in hotels" :key="h.id" :value="h.id">{{ h.name }}</option></Select></Field>
-			<Field label="Тип номера"><Select v-model="classId" @change="search"><option value="">Все</option><option v-for="c in classes" :key="c.id" :value="c.id">{{ c.name }}</option></Select></Field>
 			<Button variant="brand" icon="search" @click="search">Найти</Button>
 		</FilterBar>
 
@@ -76,7 +72,7 @@ function onSaved() {
 			<div v-for="room in result.rooms" :key="room.room_id" class="card room">
 				<div class="spread">
 					<div>
-						<div class="contrast row" style="font-weight: 700; gap: 6px"><Icon name="bed" /> № {{ room.number }} <span class="muted" style="font-weight: 400">· {{ room.hotel_name }}<template v-if="room.class_name"> · {{ room.class_name }}</template><template v-if="room.floor != null"> · этаж {{ room.floor }}</template></span></div>
+						<div class="contrast row" style="font-weight: 700; gap: 6px"><Icon name="bed" /> № {{ room.number }} <span class="muted" style="font-weight: 400">· {{ room.hotel_name }}<template v-if="room.floor != null"> · этаж {{ room.floor }}</template></span></div>
 						<div class="muted" style="font-size: var(--font-size-sm)">Свободно {{ room.free_beds.length }} из {{ room.capacity }}</div>
 					</div>
 				</div>

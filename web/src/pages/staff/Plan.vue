@@ -224,7 +224,7 @@ const planRooms = computed(() =>
 		...r,
 		tone: toneOf(r),
 		label: "№ " + r.number,
-		sub: editing.value ? r.class_name || "" : `${r.occupied}/${r.capacity}`,
+		sub: editing.value ? `${r.capacity} мест` : `${r.occupied}/${r.capacity}`,
 	})),
 )
 
@@ -569,7 +569,7 @@ function openBed(bed) {
 					<div class="tray-title">Не размещены <span class="muted">({{ unplaced.length }})</span></div>
 					<p v-if="!unplaced.length" class="muted tray-empty">Все номера этажа на плане.</p>
 					<button v-for="r in unplaced" :key="r.id" type="button" class="tray-item" @click="placeRoom(r)">
-						<span><b>№ {{ r.number }}</b><span class="muted"> · {{ r.class_name || "—" }}</span></span>
+						<span><b>№ {{ r.number }}</b><span class="muted"> · {{ r.capacity }} мест</span></span>
 						<Icon name="plus" size="0.9rem" />
 					</button>
 
@@ -600,7 +600,6 @@ function openBed(bed) {
 				<Chip dot :color="roomDetail.occupied >= roomDetail.capacity ? 'var(--color-red)' : 'var(--color-green)'">
 					занято {{ roomDetail.occupied }} из {{ roomDetail.capacity }}
 				</Chip>
-				<Chip v-if="roomDetail.class_name">{{ roomDetail.class_name }}</Chip>
 				<Chip v-if="roomDetail.block" color="var(--color-orange)" dot>на ремонте</Chip>
 			</div>
 

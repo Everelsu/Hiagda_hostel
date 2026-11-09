@@ -1,6 +1,5 @@
-const jwt = require("jsonwebtoken")
 const { WebSocketServer, WebSocket } = require("ws")
-const { SECRET } = require("./auth")
+const { verifySession } = require("./auth")
 
 // Весь персонал, включая ремонтную службу: заявки и снятые с продажи номера её касаются
 // напрямую, без неё ремонтник не получал ни одного живого уведомления.
@@ -10,14 +9,14 @@ function createRealtimeServer(server) {
 	const clients = new Set()
 	const wss = new WebSocketServer({ noServer: true })
 
-	server.on("upgrade", (req, socket, head) => {
+	server.on("upgrade", async (req, socket, head) => {
 		const url = new URL(req.url, "http://localhost")
 		if (url.pathname !== "/ws") return
 
 		const token = url.searchParams.get("token")
 		let user
 		try {
-			user = jwt.verify(token, SECRET)
+			user = await verifySession(token)
 		} catch {
 			socket.destroy()
 			return
@@ -63,6 +62,9 @@ function createRealtimeServer(server) {
 
 	return {
 		broadcast,
+		disconnectUser(id) {
+			for (const client of clients) if (client.user.id === id) client.terminate()
+		},
 		staff(type, payload) {
 			broadcast(type, payload, (user) => STAFF_ROLES.has(user.role))
 		},

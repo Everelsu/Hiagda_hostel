@@ -2,6 +2,7 @@ import { defineStore } from "pinia"
 import { post, setToken, getToken } from "@/api/client"
 import { connectRealtime, disconnectRealtime } from "@/realtime"
 import { dropPushOnLogout } from "@/utils/push"
+import { confirm } from "@/ui/confirm"
 
 // Персонал: observer (только просмотр) < editor < admin. viewer — вахтовик, не персонал.
 // maintenance (ремонтник) — сотрудник вне лестницы: по правке номерного фонда и броней
@@ -48,6 +49,9 @@ export const useAuthStore = defineStore("auth", {
 		// Выход — полной перезагрузкой на страницу входа: не перерисовываем тяжёлую текущую
 		// страницу без пользователя (отсюда и были «лаги») и не тащим кэш данных прошлой учётки
 		// в следующую (кабинет, лента, заявки).
+		async requestLogout() {
+			if (await confirm({ title: "Выйти из учётной записи?", confirmLabel: "Выйти", cancelLabel: "Остаться" })) await this.logout()
+		},
 		async logout() {
 			const token = getToken()
 			setToken(null)

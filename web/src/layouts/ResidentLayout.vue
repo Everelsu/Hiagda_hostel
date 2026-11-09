@@ -76,7 +76,7 @@ onUnmounted(() => {
 })
 
 function logout() {
-	auth.logout()
+	auth.requestLogout()
 }
 async function changePassword() {
 	if (newPass.value.length < 6) return toast.error("Пароль слишком короткий — минимум 6 символов")

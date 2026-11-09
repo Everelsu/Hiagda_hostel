@@ -6,7 +6,7 @@ const crypto = require("node:crypto")
 const http = require("node:http")
 const express = require("express")
 const cors = require("cors")
-const bcrypt = require("bcryptjs")
+const { comparePassword, hashPassword } = require("./passwords")
 const multer = require("multer")
 const ExcelJS = require("exceljs")
 
@@ -153,18 +153,49 @@ api.get("/setup-status", async (_req, res) => {
 	res.json({ needsSetup: count === 0 })
 })
 
+const recoveryHash = (code) => crypto.createHash("sha256").update(code.replace(/-/g, "").toLowerCase()).digest("hex")
+async function issueRecoveryCodes(tx, userId) {
+	const codes = Array.from({ length: 8 }, () => crypto.randomBytes(16).toString("hex").match(/.{8}/g).join("-"))
+	await tx.prepare("DELETE FROM recovery_codes WHERE user_id = ?").run(userId)
+	for (const code of codes) await tx.prepare("INSERT INTO recovery_codes (user_id, code_hash) VALUES (?,?)").run(userId, recoveryHash(code))
+	return codes
+}
+
 api.post("/register-admin", async (req, res) => {
-	if ((await db.prepare("SELECT COUNT(*) c FROM users").get()).c > 0) {
-		return res.status(403).json({ error: "Администратор уже создан" })
-	}
 	const { username, password, full_name } = req.body || {}
-	if (!username) return res.status(400).json({ error: "Укажите логин" })
-	if (weakPassword(password)) return res.status(400).json({ error: `Пароль слишком короткий (мин. ${MIN_PASSWORD} символов)` })
-	const info = await db
-		.prepare("INSERT INTO users (username, password_hash, full_name, role) VALUES (?,?,?,'admin')")
-		.run(username, bcrypt.hashSync(password, 10), full_name || null)
-	const user = await db.prepare("SELECT * FROM users WHERE id = ?").get(info.lastInsertRowid)
-	res.json({ token: sign(user), user: publicUser(user) })
+	if (typeof username !== "string" || !username.trim()) return res.status(400).json({ error: "Укажите логин" })
+	if (typeof password !== "string" || weakPassword(password) || password.length > 72) return res.status(400).json({ error: "Пароль должен содержать от 6 до 72 символов" })
+	const result = await db.tx(async (tx) => {
+		// Создание первого администратора должно оставаться единственным и при двух одновременных запросах.
+		await tx.query("SELECT pg_advisory_xact_lock(415092002)")
+		if ((await tx.prepare("SELECT COUNT(*) c FROM users").get()).c > 0) return null
+		const info = await tx.prepare("INSERT INTO users (username, password_hash, full_name, role) VALUES (?,?,?,'admin')")
+			.run(username.trim(), await hashPassword(password), full_name || null)
+		const user = await tx.prepare("SELECT * FROM users WHERE id = ?").get(info.lastInsertRowid)
+		return { token: sign(user), user: publicUser(user), recovery_codes: await issueRecoveryCodes(tx, user.id) }
+	})
+	if (!result) return res.status(403).json({ error: "Администратор уже создан" })
+	res.set("Cache-Control", "no-store").json(result)
+})
+
+api.post("/recover-admin", async (req, res) => {
+	const { username, code, password } = req.body || {}
+	if (typeof username !== "string" || typeof code !== "string" || !/^[a-f0-9]{32}$/i.test(code.trim().replace(/-/g, ""))) {
+		return res.status(400).json({ error: "Укажите логин и резервный код" })
+	}
+	if (typeof password !== "string" || weakPassword(password) || password.length > 72) return res.status(400).json({ error: "Пароль должен содержать от 6 до 72 символов" })
+	const user = await db.tx(async (tx) => {
+		const user = await tx.prepare("SELECT * FROM users WHERE username = ? AND role = 'admin' FOR UPDATE").get(username.trim())
+		if (!user) return null
+		const used = await tx.prepare("DELETE FROM recovery_codes WHERE user_id = ? AND code_hash = ?").run(user.id, recoveryHash(code.trim()))
+		if (!used.changes) return null
+		await tx.prepare("UPDATE users SET password_hash = ?, must_change_password = 0, auth_version = auth_version + 1 WHERE id = ?")
+			.run(await hashPassword(password), user.id)
+		return user
+	})
+	if (!user) return res.status(401).json({ error: "Неверный логин или резервный код" })
+	realtime?.disconnectUser(user.id)
+	res.set("Cache-Control", "no-store").json({ ok: true })
 })
 
 // Настройки для браузера до входа. Ключ JS API Яндекса в любом случае виден в коде
@@ -183,8 +214,9 @@ api.get("/public-config", (_req, res) => res.json({ yandexMapsKey: process.env.Y
 
 api.post("/login", async (req, res) => {
 	const { username, password } = req.body || {}
+	if (typeof username !== "string" || typeof password !== "string") return res.status(400).json({ error: "Укажите логин и пароль" })
 	const user = await db.prepare("SELECT * FROM users WHERE username = ?").get(username)
-	if (!user || !bcrypt.compareSync(password || "", user.password_hash)) {
+	if (!user || !await comparePassword(password, user.password_hash)) {
 		return res.status(401).json({ error: "Неверный логин или пароль" })
 	}
 	res.json({ token: sign(user), user: publicUser(user) })
@@ -239,14 +271,26 @@ api.use((req, res, next) => {
 
 api.get("/me", async (req, res) => res.json(req.user))
 
+api.post("/me/recovery-codes", requireRole("admin"), async (req, res) => {
+	const { password } = req.body || {}
+	if (typeof password !== "string") return res.status(400).json({ error: "Укажите текущий пароль" })
+	const codes = await db.tx(async (tx) => {
+		const user = await tx.prepare("SELECT * FROM users WHERE id = ? FOR UPDATE").get(req.user.id)
+		if (!user || user.role !== "admin" || !await comparePassword(password, user.password_hash)) return null
+		return issueRecoveryCodes(tx, user.id)
+	})
+	if (!codes) return res.status(403).json({ error: "Неверный текущий пароль" })
+	res.set("Cache-Control", "no-store").json({ recovery_codes: codes })
+})
+
 api.post("/me/password", async (req, res) => {
 	const { current, next } = req.body || {}
 	if (weakPassword(next)) return res.status(400).json({ error: `Новый пароль слишком короткий (мин. ${MIN_PASSWORD} символов)` })
 	const user = await db.prepare("SELECT * FROM users WHERE id = ?").get(req.user.id)
-	if (!user || !bcrypt.compareSync(current || "", user.password_hash)) {
+	if (!user || !await comparePassword(current, user.password_hash)) {
 		return res.status(400).json({ error: "Текущий пароль неверный" })
 	}
-	await db.prepare("UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?").run(bcrypt.hashSync(next, 10), req.user.id)
+	await db.prepare("UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?").run(await hashPassword(next), req.user.id)
 	res.json({ ok: true })
 })
 
@@ -888,6 +932,13 @@ api.get("/movements", async (req, res) => {
 api.get("/journal", async (req, res) => {
 	const filters = []
 	const args = []
+	if (req.query.attention === "overdue") {
+		filters.push("p.stage = 'checked_in' AND p.date_to < ?")
+		args.push(todayStr())
+	} else if (req.query.attention === "noshow") {
+		filters.push("p.stage = 'expected' AND p.date_from < ?")
+		args.push(todayStr())
+	}
 	if (req.query.hotel_id) {
 		filters.push("rm.hotel_id = ?")
 		args.push(req.query.hotel_id)
@@ -947,92 +998,53 @@ api.get("/summary", async (req, res) => {
 	res.json(result)
 })
 
-api.get("/dashboard", async (req, res) => {
+api.get("/dashboard", async (_req, res) => {
 	const today = todayStr()
-	const hotels = await db.prepare("SELECT id, name FROM hotels ORDER BY name").all()
-	let tRooms = 0
-	let tBeds = 0
-	let tOcc = 0
-	const hotelStats = await Promise.all(hotels.map(async (h) => {
-		const beds = (await db.prepare("SELECT COUNT(*) c FROM beds b JOIN rooms r ON r.id = b.room_id WHERE r.hotel_id = ?").get(h.id)).c
-		const occupied = (await db
-			.prepare(
-				`SELECT COUNT(DISTINCT b.id) c FROM beds b JOIN rooms r ON r.id = b.room_id
-				 JOIN placements p ON p.bed_id = b.id
-				 WHERE r.hotel_id = ? AND p.stage <> 'cancelled' AND p.date_from <= ? AND p.date_to > ?`,
-			)
-			.get(h.id, today, today)).c
-		const rooms = (await db.prepare("SELECT COUNT(*) c FROM rooms WHERE hotel_id = ?").get(h.id)).c
-		tRooms += rooms
-		tBeds += beds
-		tOcc += occupied
-		return { ...h, rooms, beds, occupied, free: beds - occupied, load: beds ? Math.round((occupied / beds) * 100) : 0 }
-	}))
-
-	const trendStmt = db.prepare(
-		`SELECT COUNT(DISTINCT p.bed_id) c FROM placements p
-		 WHERE p.stage <> 'cancelled' AND p.date_from <= ? AND p.date_to > ?`,
-	)
-	const trend = []
-	for (let i = 0; i < 14; i++) {
-		const day = addDays(today, i)
-		const occ = (await trendStmt.get(day, day)).c
-		trend.push({ date: day, occupied: occ, free: tBeds - occ, load: tBeds ? Math.round((occ / tBeds) * 100) : 0 })
-	}
-
-	const stageRow = await db
-		.prepare(
-			`SELECT
-				SUM(CASE WHEN stage = 'expected' THEN 1 ELSE 0 END) expected,
-				SUM(CASE WHEN stage = 'checked_in' THEN 1 ELSE 0 END) checked_in,
-				SUM(CASE WHEN stage = 'checked_out' THEN 1 ELSE 0 END) checked_out,
-				SUM(CASE WHEN stage = 'cancelled' THEN 1 ELSE 0 END) cancelled
-			 FROM placements WHERE date_to >= ?`,
+	// Все гостиницы и места одним запросом; ремонт исключается из доступных мест.
+	const hotels = await db.prepare(`
+		WITH occupied AS (
+			SELECT DISTINCT bed_id FROM placements WHERE stage <> 'cancelled' AND date_from <= ? AND date_to > ?
+		), blocked AS (
+			SELECT DISTINCT room_id FROM room_blocks WHERE date_from <= ? AND date_to >= ?
 		)
-		.get(today)
-	const stages = {
-		expected: stageRow.expected || 0,
-		checked_in: stageRow.checked_in || 0,
-		checked_out: stageRow.checked_out || 0,
-		cancelled: stageRow.cancelled || 0,
+		SELECT h.id, h.name, COUNT(DISTINCT r.id) AS rooms, COUNT(b.id) AS beds,
+			COUNT(b.id) FILTER (WHERE o.bed_id IS NOT NULL) AS occupied,
+			COUNT(b.id) FILTER (WHERE rb.room_id IS NOT NULL AND o.bed_id IS NULL) AS unavailable
+		FROM hotels h LEFT JOIN rooms r ON r.hotel_id = h.id LEFT JOIN beds b ON b.room_id = r.id
+		LEFT JOIN occupied o ON o.bed_id = b.id LEFT JOIN blocked rb ON rb.room_id = r.id
+		GROUP BY h.id, h.name ORDER BY h.name
+	`).all(today, today, today, today)
+	for (const h of hotels) {
+		h.free = h.beds - h.occupied - h.unavailable
+		h.load = h.beds ? Math.round(h.occupied / h.beds * 100) : 0
 	}
-	const countOn = async (col) =>
-		(await db.prepare(`SELECT COUNT(*) c FROM placements WHERE ${col} = ? AND stage <> 'cancelled'`).get(today)).c
-	const moveBase = `
-		SELECT p.id, p.stage, p.date_from, p.date_to, r.full_name AS resident_name, rm.hotel_id,
-			rm.number AS room_number, h.name AS hotel_name, b.label AS bed_label
-		FROM placements p
-		JOIN beds b ON b.id = p.bed_id
-		JOIN rooms rm ON rm.id = b.room_id
-		JOIN hotels h ON h.id = rm.hotel_id
-		LEFT JOIN residents r ON r.id = p.resident_id`
-	res.json({
-		date: today,
-		totals: {
-			hotels: hotels.length,
-			rooms: tRooms,
-			beds: tBeds,
-			occupied: tOcc,
-			free: tBeds - tOcc,
-			load: tBeds ? Math.round((tOcc / tBeds) * 100) : 0,
-			checkins: await countOn("date_from"),
-			checkouts: await countOn("date_to"),
-			inhouse: stages.checked_in,
-		},
-		stages,
-		trend,
-		hotels: hotelStats,
-		arrivals: await db.prepare(`${moveBase} WHERE p.date_from = ? AND p.stage <> 'cancelled' ORDER BY h.name, rm.number LIMIT 12`).all(today),
-		departures: await db.prepare(`${moveBase} WHERE p.date_to = ? AND p.stage <> 'cancelled' ORDER BY h.name, rm.number LIMIT 12`).all(today),
-		// Что требует действия прямо сейчас: без этого ошибки в стадиях копятся незаметно
-		attention: {
-			overdue: await db.prepare(`${moveBase} WHERE p.stage = 'checked_in' AND p.date_to < ? ORDER BY p.date_to LIMIT 20`).all(today),
-			noshow: await db.prepare(`${moveBase} WHERE p.stage = 'expected' AND p.date_from < ? ORDER BY p.date_from LIMIT 20`).all(today),
-			issuesNew: (await db.prepare("SELECT COUNT(*) c FROM room_issues WHERE status = 'Новая'").get()).c,
-			issuesOpen: (await db.prepare("SELECT COUNT(*) c FROM room_issues WHERE status <> 'Починено'").get()).c,
-			repair: (await db.prepare("SELECT COUNT(*) c FROM room_blocks WHERE date_from <= ? AND date_to >= ?").get(today, today)).c,
-		},
-	})
+	const counts = await db.prepare(`SELECT
+		COUNT(*) FILTER (WHERE date_from = ? AND stage = 'expected') AS checkins,
+		COUNT(*) FILTER (WHERE date_to = ? AND stage = 'checked_in') AS checkouts,
+		COUNT(*) FILTER (WHERE stage = 'checked_in') AS inhouse,
+		COUNT(*) FILTER (WHERE date_to < ? AND stage = 'checked_in') AS overdue,
+		COUNT(*) FILTER (WHERE date_from < ? AND stage = 'expected') AS noshow
+		FROM placements WHERE stage IN ('expected', 'checked_in')
+	`).get(today, today, today, today)
+	const issues = await db.prepare(`SELECT COUNT(*) FILTER (WHERE status = 'Новая') AS fresh,
+		COUNT(*) FILTER (WHERE status <> 'Починено') AS open FROM room_issues`).get()
+	const moveBase = `SELECT p.id, p.stage, p.date_from, p.date_to, r.full_name AS resident_name, rm.hotel_id,
+		rm.number AS room_number, h.name AS hotel_name, b.label AS bed_label
+		FROM placements p JOIN beds b ON b.id = p.bed_id JOIN rooms rm ON rm.id = b.room_id
+		JOIN hotels h ON h.id = rm.hotel_id LEFT JOIN residents r ON r.id = p.resident_id`
+	const arrivals = await db.prepare(`${moveBase} WHERE p.date_from = ? AND p.stage = 'expected' ORDER BY h.name, rm.number, p.id LIMIT 6`).all(today)
+	const departures = await db.prepare(`${moveBase} WHERE p.date_to = ? AND p.stage = 'checked_in' ORDER BY h.name, rm.number, p.id LIMIT 6`).all(today)
+	const overdue = await db.prepare(`${moveBase} WHERE p.stage = 'checked_in' AND p.date_to < ? ORDER BY p.date_to, p.id LIMIT 6`).all(today)
+	const noshow = await db.prepare(`${moveBase} WHERE p.stage = 'expected' AND p.date_from < ? ORDER BY p.date_from, p.id LIMIT 6`).all(today)
+	const repair = (await db.prepare("SELECT COUNT(DISTINCT room_id) c FROM room_blocks WHERE date_from <= ? AND date_to >= ?").get(today, today)).c
+	const totals = hotels.reduce((t,h) => {
+		for (const key of ['rooms','beds','occupied','unavailable','free']) t[key] += h[key]
+		return t
+	}, { hotels: hotels.length, rooms: 0, beds: 0, occupied: 0, unavailable: 0, free: 0 })
+	Object.assign(totals, { load: totals.beds ? Math.round(totals.occupied / totals.beds * 100) : 0,
+		checkins: counts.checkins, checkouts: counts.checkouts, inhouse: counts.inhouse })
+	res.json({ date: today, totals, hotels, arrivals, departures,
+		attention: { overdue, noshow, overdueCount: counts.overdue, noshowCount: counts.noshow, issuesNew: issues.fresh, issuesOpen: issues.open, repair } })
 })
 
 api.get("/analytics", async (req, res) => {
@@ -1055,16 +1067,15 @@ api.get("/analytics", async (req, res) => {
 	const tBeds = (await db.prepare(`SELECT COUNT(*) c FROM beds b JOIN rooms rm ON rm.id = b.room_id WHERE TRUE ${hf}`).get(...h)).c
 	const tRooms = (await db.prepare(`SELECT COUNT(*) c FROM rooms rm WHERE TRUE ${hf}`).get(...h)).c
 
-	// По дням одним запросом: занято мест, заезды, выезды
-	const daily = await db
-		.prepare(
-			`SELECT to_char(d, 'YYYY-MM-DD') AS date,
-				(SELECT COUNT(DISTINCT p.bed_id) ${joins} WHERE ${live} ${hf} AND p.date_from <= to_char(d, 'YYYY-MM-DD') AND p.date_to > to_char(d, 'YYYY-MM-DD')) AS occupied,
-				(SELECT COUNT(*) ${joins} WHERE ${live} ${hf} AND p.date_from = to_char(d, 'YYYY-MM-DD')) AS arrivals,
-				(SELECT COUNT(*) ${joins} WHERE ${live} ${hf} AND p.date_to = to_char(d, 'YYYY-MM-DD')) AS departures
-			 FROM generate_series(?::date, ?::date, interval '1 day') d ORDER BY d`,
-		)
-		.all(...h, ...h, ...h, from, to)
+	// Явный список дат даёт планировщику реальный размер периода вместо оценки в 1000 дней.
+	const dates = Array.from({ length: days }, (_, i) => addDays(from, i))
+	const daily = await db.prepare(
+		`SELECT d AS date,
+			(SELECT COUNT(DISTINCT p.bed_id) ${joins} WHERE ${live} ${hf} AND p.date_from <= d AND p.date_to > d) AS occupied,
+			(SELECT COUNT(*) ${joins} WHERE ${live} ${hf} AND p.date_from = d) AS arrivals,
+			(SELECT COUNT(*) ${joins} WHERE ${live} ${hf} AND p.date_to = d) AS departures
+		 FROM unnest(?::text[]) d ORDER BY d`,
+	).all(...h, ...h, ...h, dates)
 	for (const x of daily) x.load = tBeds ? Math.round((x.occupied / tBeds) * 100) : 0
 
 	// Ночи проживания внутри периода: пересечение брони с [from, end)
@@ -1291,7 +1302,7 @@ api.post("/users", requireRole("admin"), async (req, res) => {
 	try {
 		const info = await db
 			.prepare("INSERT INTO users (username, password_hash, full_name, role, resident_id) VALUES (?,?,?,?,?)")
-			.run(username, bcrypt.hashSync(password, 10), full_name || null, role, resident_id)
+			.run(username, await hashPassword(password), full_name || null, role, resident_id)
 		res.json({ id: info.lastInsertRowid })
 	} catch {
 		res.status(400).json({ error: "Такой логин уже существует" })
@@ -1324,7 +1335,7 @@ api.put("/users/:id", requireRole("admin"), async (req, res) => {
 	)
 	if (password !== undefined && password !== "") {
 		if (weakPassword(password)) return res.status(400).json({ error: `Пароль слишком короткий (мин. ${MIN_PASSWORD} символов)` })
-		await db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(bcrypt.hashSync(password, 10), id)
+		await db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(await hashPassword(password), id)
 	}
 	res.json({ ok: true })
 })
@@ -1343,7 +1354,7 @@ api.delete("/users/:id", requireRole("admin"), async (req, res) => {
 async function issueAccount(resident, conn = db) {
 	const existing = await conn.prepare("SELECT id, username FROM users WHERE resident_id = ?").get(resident.id)
 	const password = genPassword()
-	const hash = bcrypt.hashSync(password, 10)
+	const hash = await hashPassword(password)
 	if (existing) {
 		await conn.prepare("UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?").run(hash, existing.id)
 		return { username: existing.username, password, reset: true }
@@ -1650,13 +1661,16 @@ api.get("/rooms", async (req, res) => {
 			 ${where} ORDER BY r.floor, r.number`,
 		)
 		.all(...args)
-	const bedsStmt = db.prepare("SELECT * FROM beds WHERE room_id = ? ORDER BY id")
-	const amenStmt = db.prepare("SELECT amenity_id FROM room_amenities WHERE room_id = ?")
-	for (const room of rooms) {
-		room.beds = await bedsStmt.all(room.id)
-		room.amenity_ids = (await amenStmt.all(room.id)).map((r) => r.amenity_id)
-		room.images = await imagesFor("room", room.id)
-	}
+	const ids = rooms.map((room) => room.id)
+	const [beds, amenities, images] = await Promise.all([
+		db.query("SELECT * FROM beds WHERE room_id = ANY($1::int[]) ORDER BY id", [ids]),
+		db.query("SELECT room_id, amenity_id FROM room_amenities WHERE room_id = ANY($1::int[])", [ids]),
+		db.query("SELECT owner_id, id, url FROM images WHERE owner_type = 'room' AND owner_id = ANY($1::int[]) ORDER BY sort, id", [ids]),
+	])
+	const byId = new Map(rooms.map((room) => { room.beds = []; room.amenity_ids = []; room.images = []; return [room.id, room] }))
+	for (const bed of beds.rows) byId.get(bed.room_id).beds.push(bed)
+	for (const a of amenities.rows) byId.get(a.room_id).amenity_ids.push(a.amenity_id)
+	for (const im of images.rows) byId.get(im.owner_id).images.push({ id: im.id, url: im.url })
 	res.json(rooms)
 })
 
@@ -2138,7 +2152,7 @@ api.get("/report/room/:id", async (req, res) => {
 	}))
 	await sendXlsx(res, data, `room_${room.number}`, [
 		[`Отчёт по номеру ${room.number} (${room.hotel_name})`],
-		[`Класс: ${room.class_name || "—"}, мест: ${room.capacity}`],
+		[`Количество мест: ${room.capacity}`],
 		[],
 	])
 })
@@ -2447,6 +2461,7 @@ const distDir = path.join(__dirname, "..", "dist")
 
 // Единая точка для сбоев, до которых не добрались проверки в обработчиках.
 api.use((err, req, res, _next) => {
+	if (err.status === 503) return res.status(503).json({ error: err.message })
 	// 23P01 — сработало EXCLUDE-ограничение на пересечение броней. Это не поломка,
 	// а гонка двух одновременных бронирований: второму отвечаем как обычному конфликту.
 	if (err?.code === "23P01" && err?.constraint === "placements_no_overlap") {

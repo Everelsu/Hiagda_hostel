@@ -33,18 +33,25 @@ const REPAIR_ROLES = new Set(["maintenance", "editor", "admin"])
 
 function sign(user) {
 	return jwt.sign(
-		{ id: user.id, username: user.username, role: user.role, resident_id: user.resident_id ?? null },
+		{ id: user.id, username: user.username, role: user.role, resident_id: user.resident_id ?? null, auth_version: user.auth_version ?? 0 },
 		SECRET,
 		{ expiresIn: "12h" },
 	)
 }
 
-function authenticate(req, res, next) {
+async function verifySession(token) {
+	const claims = jwt.verify(token, SECRET)
+	const user = await require("./db").prepare("SELECT * FROM users WHERE id = ?").get(claims.id)
+	if (!user || user.auth_version !== (claims.auth_version ?? 0)) throw new Error("Сессия недействительна")
+	return { ...claims, username: user.username, role: user.role, resident_id: user.resident_id }
+}
+
+async function authenticate(req, res, next) {
 	const header = req.headers.authorization || ""
 	const token = header.startsWith("Bearer ") ? header.slice(7) : null
 	if (!token) return res.status(401).json({ error: "Требуется авторизация" })
 	try {
-		req.user = jwt.verify(token, SECRET)
+		req.user = await verifySession(token)
 		next()
 	} catch {
 		res.status(401).json({ error: "Сессия недействительна" })
@@ -77,4 +84,4 @@ function requireRepair(req, res, next) {
 
 const canRepair = (user) => !!user && REPAIR_ROLES.has(user.role)
 
-module.exports = { sign, authenticate, requireRole, requireStaff, requireRepair, canRepair, SECRET }
+module.exports = { sign, authenticate, requireRole, requireStaff, requireRepair, canRepair, SECRET, verifySession }

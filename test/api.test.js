@@ -84,11 +84,14 @@ async function call(method, url, { token, body } = {}) {
 	return { status: res.status, json }
 }
 
+let initialRecoveryCodes
 let adminToken, bedId, statusId, residentId
 
 test("создание администратора и базовых данных", async () => {
 	const admin = await call("POST", "/register-admin", { body: { username: "boss", password: "boss123" } })
 	assert.equal(admin.status, 200)
+	initialRecoveryCodes = admin.json.recovery_codes
+	assert.equal(new Set(initialRecoveryCodes).size, 8)
 	adminToken = admin.json.token
 	assert.ok(adminToken)
 
@@ -785,4 +788,88 @@ test("/api/health отвечает без входа и сообщает вер�
 	assert.equal(r.status, 200)
 	assert.equal(r.json.ok, true)
 	assert.ok(r.json.version)
+})
+
+
+test("Dashboard: ремонт исключён, счётчики не обрезаны, завершённые движения не требуют действия", async () => {
+	const db = require("../server/db")
+	const day = (n) => { const d = new Date(); d.setDate(d.getDate()+n); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}` }
+	const before = (await call("GET","/dashboard", {token:adminToken})).json
+	const hotel = (await call("POST","/hotels",{token:adminToken,body:{name:"Проверка сводки"}})).json.id
+	const room = (await call("POST","/rooms",{token:adminToken,body:{hotel_id:hotel,number:"D-1",capacity:80}})).json.id
+	const repairRoom = (await call("POST","/rooms",{token:adminToken,body:{hotel_id:hotel,number:"D-2",capacity:4}})).json.id
+	const resident = (await call("POST","/residents",{token:adminToken,body:{full_name:"Проверочный проживающий"}})).json.id
+	try {
+		const beds = await db.prepare("SELECT id FROM beds WHERE room_id = ? ORDER BY id").all(room)
+		await db.prepare("INSERT INTO room_blocks (room_id,date_from,date_to) VALUES (?,?,?)").run(repairRoom,day(-1),day(1))
+		// Два пересекающихся периода ремонта не должны дважды вычитать один номер.
+		await db.prepare("INSERT INTO room_blocks (room_id,date_from,date_to) VALUES (?,?,?)").run(repairRoom,day(0),day(2))
+		for (let i=0;i<25;i++) {
+			await db.prepare("INSERT INTO placements (bed_id,resident_id,status_id,stage,date_from,date_to) VALUES (?,?,?,'checked_in',?,?)").run(beds[i].id,resident,statusId,day(-5),day(-1))
+			await db.prepare("INSERT INTO placements (bed_id,resident_id,status_id,stage,date_from,date_to) VALUES (?,?,?,'expected',?,?)").run(beds[i+25].id,resident,statusId,day(-3),day(-1))
+		}
+		for (const [i,stage] of [[50,'expected'],[51,'checked_in'],[52,'checked_out'],[53,'cancelled']]) {
+			await db.prepare("INSERT INTO placements (bed_id,resident_id,status_id,stage,date_from,date_to) VALUES (?,?,?,?,?,?)").run(beds[i].id,resident,statusId,stage,day(0),day(5))
+		}
+		const after = (await call("GET","/dashboard",{token:adminToken})).json
+		assert.equal(after.attention.overdueCount, before.attention.overdueCount+25)
+		assert.equal(after.attention.noshowCount, before.attention.noshowCount+25)
+		assert.ok(after.attention.overdue.length <= 6)
+		assert.equal(after.totals.checkins, before.totals.checkins+1)
+		assert.equal(after.attention.repair,before.attention.repair+1)
+		const h = after.hotels.find((h)=>h.id===hotel)
+		assert.equal(h.unavailable,4)
+		assert.equal(h.free+h.occupied+h.unavailable,h.beds)
+		const free = await call("GET",`/availability?from=${day(0)}&to=${day(1)}&hotel_id=${hotel}`,{token:adminToken})
+		assert.equal(h.free,free.json.totals.free_beds)
+		const full = await call("GET","/journal?attention=overdue",{token:adminToken})
+		assert.equal(full.json.filter((r)=>r.resident_id===resident).length,25)
+		assert.ok(full.json.every((r)=>r.stage==='checked_in' && r.date_to<day(0)))
+		const rooms = await call("GET",`/rooms?hotel_id=${hotel}`,{token:adminToken})
+		assert.equal(rooms.json.find((r)=>r.id===room).beds.length,80)
+		assert.deepEqual(rooms.json.find((r)=>r.id===room).images,[])
+	} finally {
+		await db.prepare("DELETE FROM hotels WHERE id = ?").run(hotel)
+		await db.prepare("DELETE FROM residents WHERE id = ?").run(resident)
+	}
+})
+
+test("резервные коды: защита, перевыпуск, одноразовость и отзыв сессий", async () => {
+	const db = require("../server/db")
+	const { WebSocket } = require("ws")
+	const recover = (code, password = "new-boss-password", username = "boss") => call("POST", "/recover-admin", { body: { username, code, password } })
+	const issue = (token, password) => call("POST", "/me/recovery-codes", { token, body: { password } })
+	assert.equal((await issue(null, "boss123")).status, 401)
+	assert.equal((await issue(adminToken, "wrong-password")).status, 403)
+	assert.equal((await recover(initialRecoveryCodes[0], "x")).status, 400)
+	assert.equal((await recover(initialRecoveryCodes[0], "valid-password", "missing-admin")).status, 401)
+	assert.equal((await recover("0".repeat(32))).status, 401)
+	assert.equal((await recover({})).status, 400)
+	const stored = await db.prepare("SELECT code_hash FROM recovery_codes").all()
+	assert.equal(stored.length, 8)
+	assert.ok(stored.every((r) => /^[a-f0-9]{64}$/.test(r.code_hash)))
+	assert.ok(!JSON.stringify(stored).includes(initialRecoveryCodes[0].replace(/-/g, "")))
+	const ws = new WebSocket(base.replace("http:", "ws:").replace("/api", "/ws") + "?token=" + adminToken)
+	await once(ws, "message")
+	const closed = once(ws, "close")
+	const results = await Promise.all([recover(initialRecoveryCodes[0]), recover(initialRecoveryCodes[0])])
+	assert.deepEqual(results.map((r) => r.status).sort(), [200, 401])
+	await closed
+	assert.equal((await call("GET", "/me", { token: adminToken })).status, 401)
+	assert.equal((await call("POST", "/login", { body: { username: "boss", password: "boss123" } })).status, 401)
+	const login = await call("POST", "/login", { body: { username: "boss", password: "new-boss-password" } })
+	assert.equal(login.status, 200)
+	adminToken = login.json.token
+	const rotated = await issue(adminToken, "new-boss-password")
+	assert.equal(rotated.status, 200)
+	assert.equal(new Set(rotated.json.recovery_codes).size, 8)
+	assert.equal((await recover(initialRecoveryCodes[1])).status, 401)
+	assert.equal((await recover(rotated.json.recovery_codes[0].toUpperCase().replace(/-/g, ""))).status, 200)
+	assert.equal((await recover(rotated.json.recovery_codes[0])).status, 401)
+	assert.equal((await db.prepare("SELECT COUNT(*) c FROM recovery_codes").get()).c, 7)
+	// Резервные коды не должны работать для аккаунта, лишённого роли администратора.
+	await db.prepare("UPDATE users SET role = 'observer' WHERE username = 'boss'").run()
+	assert.equal((await recover(rotated.json.recovery_codes[1])).status, 401)
+	const observer = await call("POST", "/login", { body: { username: "boss", password: "new-boss-password" } })
+	assert.equal((await issue(observer.json.token, "new-boss-password")).status, 403)
 })

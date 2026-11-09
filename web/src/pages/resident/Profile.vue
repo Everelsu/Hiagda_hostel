@@ -6,7 +6,7 @@ import Icon from "@/components/Icon.vue"
 import { useAuthStore } from "@/stores/auth"
 import { theme, setTheme } from "@/utils/theme"
 import { pushState, enablePush, disablePush, needsHomeScreen } from "@/utils/push"
-import { PageHeader, Card, Field, Input, Textarea, Button, Switch, Avatar, SegmentedControl, confirm } from "@/ui"
+import { PageHeader, Card, Field, Input, Textarea, Button, Switch, Avatar, SegmentedControl } from "@/ui"
 
 const auth = useAuthStore()
 const THEMES = [
@@ -14,8 +14,7 @@ const THEMES = [
 	{ value: "dark", label: "Тёмная" },
 ]
 async function logout() {
-	if (!(await confirm({ title: "Выйти из кабинета?", message: "Чтобы войти снова, понадобятся логин и пароль.", confirmLabel: "Выйти" }))) return
-	auth.logout()
+	auth.requestLogout()
 }
 
 const resident = ref(null)

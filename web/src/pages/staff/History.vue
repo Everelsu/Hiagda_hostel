@@ -4,13 +4,16 @@
  * Вместо голой таблицы — сводка за период, понятные карточки и день заездов/выездов.
  */
 import { ref, onMounted, computed, watch } from "vue"
+import { useRoute } from "vue-router"
 import { api, download } from "@/api/client"
 import { today, addDays } from "@/utils/date"
 import { toast } from "@/toast"
 import Icon from "@/components/Icon.vue"
 import { PageHeader, Card, Tabs, Input, Select, Button, IconButton, Chip, StatusDot, EmptyState, Skeleton, DateInput } from "@/ui"
 
-const tab = ref("journal")
+const route = useRoute()
+const attention = ref(["overdue", "noshow"].includes(route.query.attention) ? route.query.attention : "")
+const tab = ref(route.query.tab === "moves" ? "moves" : "journal")
 const hotels = ref([])
 const loading = ref(true)
 
@@ -23,7 +26,7 @@ const to = ref("")
 const rows = ref([])
 
 /* заезды/выезды */
-const day = ref(today())
+const day = ref(/^\d{4}-\d{2}-\d{2}$/.test(route.query.date || "") ? route.query.date : today())
 const moves = ref(null)
 const movesLoading = ref(false)
 
@@ -54,6 +57,7 @@ function onSearch() {
 
 async function loadJournal() {
 	const qs = new URLSearchParams()
+	if (attention.value) qs.set("attention", attention.value)
 	if (q.value) qs.set("q", q.value)
 	if (hotelId.value) qs.set("hotel_id", hotelId.value)
 	if (stage.value) qs.set("stage", stage.value)
@@ -74,6 +78,7 @@ async function loadMoves() {
 watch(day, loadMoves)
 
 function resetFilters() {
+	attention.value = ""
 	q.value = ""
 	hotelId.value = ""
 	stage.value = ""
@@ -81,7 +86,7 @@ function resetFilters() {
 	to.value = ""
 	loadJournal()
 }
-const hasFilters = computed(() => !!(q.value || hotelId.value || stage.value || (from.value && to.value)))
+const hasFilters = computed(() => !!(attention.value || q.value || hotelId.value || stage.value || (from.value && to.value)))
 
 // Сводка по тому, что реально видно в списке
 const summary = computed(() => {
@@ -133,6 +138,7 @@ const isToday = computed(() => day.value === today())
 
 		<!-- ЖУРНАЛ -->
 		<template v-if="tab === 'journal'">
+			<p v-if="attention" role="status">{{ attention === 'overdue' ? 'Просроченные выезды: выселение не отмечено' : 'Просроченные заезды: заселение не отмечено' }}</p>
 			<Card pad="md" class="filters">
 				<Input v-model="q" placeholder="ФИО, номер или организация…" class="f-search" @input="onSearch" />
 				<Select v-model="hotelId" style="width: auto" @change="loadJournal">
@@ -152,7 +158,7 @@ const isToday = computed(() => day.value === today())
 				<div><b>{{ summary.total }}</b><span>размещений</span></div>
 				<div><b>{{ summary.people }}</b><span>человек</span></div>
 				<div><b>{{ summary.live }}</b><span>сейчас проживают</span></div>
-				<div><b>{{ summary.nights }}</b><span>койко-суток</span></div>
+				<div><b>{{ summary.nights }}</b><span>ночей проживания</span></div>
 			</div>
 
 			<Skeleton v-if="loading" variant="card" />

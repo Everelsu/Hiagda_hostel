@@ -9,12 +9,30 @@ import { theme, toggleTheme } from "@/utils/theme"
 import Icon from "@/components/Icon.vue"
 import BrandMark from "@/components/BrandMark.vue"
 import CommandPalette from "@/components/CommandPalette.vue"
-import { IconButton, Badge, Avatar } from "@/ui"
+import Modal from "@/components/Modal.vue"
+import RecoveryCodes from "@/components/RecoveryCodes.vue"
+import { post } from "@/api/client"
+import { IconButton, Badge, Avatar, Button, Input, Field } from "@/ui"
 
 const route = useRoute()
 const auth = useAuthStore()
 const counters = useCounters()
 
+const recoveryOpen = ref(false)
+const recoveryPassword = ref("")
+const recoveryCodes = ref(null)
+const recoveryError = ref("")
+const recoveryBusy = ref(false)
+async function generateCodes() {
+	recoveryBusy.value = true
+	recoveryError.value = ""
+	try {
+		const r = await post("/me/recovery-codes", { password: recoveryPassword.value })
+		recoveryCodes.value = r.recovery_codes
+		recoveryOpen.value = false
+	} catch (e) { recoveryError.value = e.message }
+	finally { recoveryBusy.value = false; recoveryPassword.value = "" }
+}
 const mobileOpen = ref(false)
 const paletteOpen = ref(false)
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform)
@@ -54,7 +72,7 @@ function badgeValue(item) {
 	return item.badge ? counters[item.badge] : 0
 }
 function logout() {
-	auth.logout()
+	auth.requestLogout()
 }
 
 onMounted(() => counters.refresh())
@@ -92,6 +110,7 @@ onUnmounted(stopRealtime)
 						<div class="muted" style="font-size: var(--font-size-xs)">{{ ROLE_LABEL[auth.user?.role] }}</div>
 					</div>
 				</div>
+				<button v-if="auth.can('admin')" class="navbtn" @click="recoveryOpen = true; recoveryError = ''; recoveryPassword = ''"><Icon name="lock" /> Коды восстановления</button>
 				<button class="navbtn" @click="logout"><Icon name="log-out" /> Выход</button>
 			</div>
 		</aside>
@@ -117,6 +136,15 @@ onUnmounted(stopRealtime)
 			</main>
 		</div>
 
+		<Modal v-if="recoveryOpen" title="Коды восстановления" @close="recoveryOpen = false; recoveryPassword = ''">
+			<p>Будут выпущены 8 новых одноразовых кодов для вашего аккаунта. Прежние коды перестанут действовать.</p>
+			<form @submit.prevent="generateCodes">
+				<Field label="Текущий пароль"><Input v-model="recoveryPassword" type="password" autocomplete="current-password" /></Field>
+				<p v-if="recoveryError" role="alert">{{ recoveryError }}</p>
+				<Button type="submit" :disabled="recoveryBusy">{{ recoveryBusy ? "Подождите…" : "Выпустить коды" }}</Button>
+			</form>
+		</Modal>
+		<RecoveryCodes v-if="recoveryCodes" :codes="recoveryCodes" :username="auth.user.username" @done="recoveryCodes = null" />
 		<CommandPalette v-model="paletteOpen" :pages="palettePages" :actions="paletteActions" :search-residents="!auth.isRepairOnly" />
 	</div>
 </template>

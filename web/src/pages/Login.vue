@@ -5,22 +5,9 @@ import { api, post } from "@/api/client"
 import { useAuthStore } from "@/stores/auth"
 import { theme, toggleTheme } from "@/utils/theme"
 import BrandMark from "@/components/BrandMark.vue"
+import RecoveryCodes from "@/components/RecoveryCodes.vue"
 import Icon from "@/components/Icon.vue"
-import { Input, CountUp } from "@/ui"
-
-// О предприятии — по открытым данным invest-buryatia.ru/hiagada
-const STATS = [
-	{ n: "1 000", unit: "т", label: "урана в год — проектная мощность", pre: "> " },
-	{ n: "585", unit: "", label: "человек работают на предприятии" },
-	{ n: "646", unit: "", label: "новых рабочих мест по проекту" },
-	{ n: "95", unit: "млрд ₽", label: "инвестиций, проект до 2055 года" },
-]
-const FACTS = [
-	{ icon: "map-pin", k: "Где", v: "Баунтовский эвенкийский район, Республика Бурятия" },
-	{ icon: "layout", k: "Что осваивает", v: "Месторождения Хиагдинского рудного поля" },
-	{ icon: "droplet", k: "Как добывает", v: "Скважинное подземное выщелачивание — без карьеров и шахт" },
-	{ icon: "tag", k: "Что выпускает", v: "Полиуранат аммония («жёлтый кек») и закись-окись урана" },
-]
+import { Input } from "@/ui"
 
 const router = useRouter()
 const route = useRoute()
@@ -29,6 +16,15 @@ const auth = useAuthStore()
 const username = ref("")
 const password = ref("")
 const fullName = ref("")
+const recovering = ref(false)
+const recoveryCode = ref("")
+const pendingSession = ref(null)
+const message = ref("")
+function finishSetup() {
+	auth.setSession(pendingSession.value)
+	pendingSession.value = null
+	router.push(auth.homeRoute)
+}
 const needsSetup = ref(false)
 const err = ref("")
 const shake = ref(0) // меняем ключ — форма вздрагивает при ошибке
@@ -52,9 +48,18 @@ async function submit() {
 	err.value = ""
 	busy.value = true
 	try {
+		if (recovering.value) {
+			await post("/recover-admin", { username: username.value.trim(), code: recoveryCode.value, password: password.value })
+			recovering.value = false
+			password.value = ""
+			recoveryCode.value = ""
+			message.value = "Пароль изменён. Войдите с новым паролем. Использованный резервный код больше не действует."
+			return
+		}
 		if (needsSetup.value) {
 			const r = await post("/register-admin", { username: username.value, password: password.value, full_name: fullName.value })
-			auth.setSession(r)
+			pendingSession.value = r
+			return
 		} else {
 			await auth.login(username.value.trim(), password.value)
 		}
@@ -90,41 +95,23 @@ async function submit() {
 			<Transition name="spin" mode="out-in"><Icon :key="theme" :name="theme === 'dark' ? 'moon' : 'sun'" size="1.1rem" /></Transition>
 		</button>
 
-		<!-- Левая колонка на ПК: знак и о предприятии. На телефоне: знак — над формой, о предприятии — под ней -->
+		<!-- Название системы -->
 		<div class="left">
 			<section class="hero">
-				<BrandMark animated size="var(--mark-size)" class="hero__mark" />
+				<BrandMark size="var(--mark-size)" class="hero__mark" />
 				<div>
 					<h1 class="hero__title">Хиагда</h1>
 					<p class="hero__sub">Учёт вахтовых гостиниц</p>
 				</div>
 			</section>
 
-			<section class="about">
-				<p class="about__lead">
-					АО «Хиагда» — предприятие уранового холдинга «Атомредмет-золото», Горнорудный дивизион Госкорпорации «Росатом».
-				</p>
-				<div class="stats">
-					<div v-for="(st, i) in STATS" :key="st.label" class="stat" :style="{ '--i': i }">
-						<b>{{ st.pre || "" }}<CountUp :value="st.n" :duration="1200" /><small v-if="st.unit">{{ st.unit }}</small></b>
-						<span>{{ st.label }}</span>
-					</div>
-				</div>
-				<dl class="facts">
-					<div v-for="(fct, i) in FACTS" :key="fct.k" class="fact" :style="{ '--i': i }">
-						<Icon :name="fct.icon" size="1rem" />
-						<dt>{{ fct.k }}</dt>
-						<dd>{{ fct.v }}</dd>
-					</div>
-				</dl>
-			</section>
 		</div>
 
 		<!-- Форма -->
 		<main class="panel">
 			<form :key="shake" class="card" :class="{ 'card--shake': shake }" novalidate @submit.prevent="submit">
-				<h2 class="card__title">{{ needsSetup ? "Создайте администратора" : "Вход" }}</h2>
-				<p class="card__hint">{{ needsSetup ? "Этот аккаунт сможет заводить остальных" : "Логин и пароль из листка доступа" }}</p>
+				<h2 class="card__title">{{ needsSetup ? "Создайте администратора" : recovering ? "Восстановление доступа" : "Вход" }}</h2>
+				<p v-if="needsSetup || recovering" class="card__hint">{{ needsSetup ? "Первоначальная настройка" : "Введите резервный код и новый пароль" }}</p>
 
 				<label class="fld">
 					<span class="fld__label">Логин</span>
@@ -135,7 +122,7 @@ async function submit() {
 				</label>
 
 				<label class="fld">
-					<span class="fld__label">Пароль</span>
+					<span class="fld__label">{{ recovering ? "Новый пароль" : "Пароль" }}</span>
 					<span class="fld__box">
 						<Icon name="lock" class="fld__ic" />
 						<Input
@@ -144,7 +131,7 @@ async function submit() {
 							type="password"
 							:invalid="!!err"
 							name="password"
-							:autocomplete="needsSetup ? 'new-password' : 'current-password'"
+							:autocomplete="(needsSetup || recovering) ? 'new-password' : 'current-password'"
 							enterkeyhint="go"
 							@keyup="onPassKey"
 							@keydown="onPassKey"
@@ -153,6 +140,11 @@ async function submit() {
 					<Transition name="drop"><span v-if="capsLock" class="fld__caps"><Icon name="alert-triangle" size="0.9rem" /> Включён Caps Lock</span></Transition>
 				</label>
 
+				<label v-if="recovering" class="fld">
+					<span class="fld__label">Резервный код</span>
+					<Input v-model="recoveryCode" autocomplete="off" spellcheck="false" autocapitalize="none" />
+				</label>
+				<p v-if="message" role="status">{{ message }}</p>
 				<label v-if="needsSetup" class="fld">
 					<span class="fld__label">ФИО администратора</span>
 					<span class="fld__box"><Icon name="user-cog" class="fld__ic" /><Input v-model="fullName" autocomplete="name" /></span>
@@ -163,15 +155,13 @@ async function submit() {
 				</Transition>
 
 				<button type="submit" class="go" :disabled="busy">
-					<span>{{ busy ? "Входим…" : needsSetup ? "Создать и войти" : "Войти" }}</span>
+					<span>{{ busy ? "Подождите…" : needsSetup ? "Создать и войти" : recovering ? "Задать новый пароль" : "Войти" }}</span>
 					<Icon :name="busy ? 'rotate-cw' : 'arrow-right'" size="1.1rem" :class="{ spin: busy }" />
 				</button>
 
-				<p v-if="!needsSetup" class="card__help">
-					<Icon name="info" size="0.95rem" />
-					<span>Нет доступа или забыли пароль — обратитесь к&nbsp;коменданту.</span>
-				</p>
+				<button v-if="!needsSetup" type="button" class="card__help" :disabled="busy" @click="recovering = !recovering; err = ''; message = ''; password = ''; recoveryCode = ''">{{ recovering ? "Вернуться ко входу" : "Забыли пароль администратора?" }}</button>
 			</form>
+			<RecoveryCodes v-if="pendingSession" :codes="pendingSession.recovery_codes" :username="pendingSession.user.username" @done="finishSetup" />
 		</main>
 	</div>
 </template>
@@ -266,7 +256,7 @@ async function submit() {
 	opacity: 0;
 }
 
-/* ---------- бренд и о предприятии ---------- */
+/* ---------- название системы ---------- */
 .left {
 	display: flex;
 	flex-direction: column;
@@ -303,85 +293,6 @@ async function submit() {
 	color: var(--color-secondary);
 	text-wrap: pretty;
 	animation: fade-up 700ms 650ms both;
-}
-.about {
-	display: grid;
-	gap: 1.1rem;
-	animation: fade-up 700ms 600ms both;
-}
-.about__lead {
-	margin: 0;
-	font-size: 1rem;
-	line-height: 1.55;
-	color: var(--color-base);
-}
-.stats {
-	display: grid;
-	grid-template-columns: repeat(2, minmax(0, 1fr));
-	gap: 0.6rem;
-}
-.stat {
-	display: grid;
-	gap: 0.2rem;
-	padding: 0.75rem 0.95rem;
-	border-radius: 1rem;
-	background: color-mix(in srgb, var(--color-raised-bg) 60%, transparent);
-	border: 1px solid color-mix(in srgb, var(--color-contrast) 8%, transparent);
-	animation: fade-up 600ms both;
-	animation-delay: calc(700ms + var(--i) * 90ms);
-}
-.stat b {
-	font-size: 1.65rem;
-	font-weight: 800;
-	line-height: 1.1;
-	letter-spacing: -0.02em;
-	color: var(--color-contrast);
-	font-variant-numeric: tabular-nums;
-	white-space: nowrap;
-}
-.stat small {
-	margin-left: 0.2em;
-	font-size: 0.95rem;
-	font-weight: 700;
-	color: var(--color-brand);
-}
-.stat > span {
-	font-size: var(--font-size-xs);
-	line-height: 1.4;
-	color: var(--color-secondary);
-}
-.facts {
-	display: grid;
-	grid-template-columns: repeat(2, minmax(0, 1fr));
-	gap: 0.8rem 1rem;
-	margin: 0;
-}
-.fact {
-	display: grid;
-	grid-template-columns: 1.2rem minmax(0, 1fr);
-	column-gap: 0.7rem;
-	animation: fade-up 600ms both;
-	animation-delay: calc(1000ms + var(--i) * 80ms);
-}
-.fact :deep(svg) {
-	grid-row: span 2;
-	margin-top: 2px;
-	color: var(--color-brand);
-}
-.fact dt {
-	font-size: var(--font-size-xs);
-	color: var(--color-secondary);
-}
-.fact dd {
-	margin: 0;
-	font-size: var(--font-size-sm);
-	color: var(--color-contrast);
-}
-.about__src {
-	margin: 0;
-	font-size: var(--font-size-xs);
-	color: var(--color-secondary);
-	opacity: 0.7;
 }
 @keyframes fade-up {
 	from {
@@ -431,7 +342,7 @@ async function submit() {
 	}
 }
 .card__title {
-	margin: 0;
+	margin: 0 0 1.5rem;
 	font-size: 1.75rem;
 	letter-spacing: -0.025em;
 	line-height: 1.15;
@@ -554,6 +465,11 @@ async function submit() {
 	}
 }
 .card__help {
+	border: 0;
+	background: none;
+	padding: 0;
+	font: inherit;
+	cursor: pointer;
 	display: flex;
 	gap: 0.55rem;
 	margin: 1.3rem 0 0;
@@ -576,107 +492,20 @@ async function submit() {
 	transform: translateY(-4px);
 }
 
-/* ---------- телефон и узкие окна: шапка со знаком, форма листом снизу ---------- */
 @media (max-width: 900px) {
-	.auth {
-		--mark-size: 5.2rem;
-		grid-template-columns: minmax(0, 1fr);
-		grid-template-rows: auto auto auto;
-	}
-	.contours {
-		width: 100%;
-		height: 60%;
-		mask-image: linear-gradient(180deg, #000 40%, transparent);
-	}
-	.glow--a {
-		width: 90vw;
-		height: 90vw;
-		left: -30vw;
-		top: -40vw;
-	}
-	.glow--b {
-		width: 70vw;
-		height: 70vw;
-		left: 40vw;
-		bottom: auto;
-		top: 10vh;
-	}
-	.left {
-		display: contents;
-	}
-	.hero {
-		order: 1;
-		flex-direction: column;
-		gap: 0;
-		text-align: center;
-		padding: calc(2.2rem + env(safe-area-inset-top)) 1.5rem 1.6rem;
-	}
-	.panel {
-		order: 2;
-	}
-	.about {
-		order: 3;
-		padding: 0.4rem 1.4rem calc(2rem + env(safe-area-inset-bottom));
-		background: color-mix(in srgb, var(--color-raised-bg) 78%, transparent);
-		backdrop-filter: blur(18px);
-		-webkit-backdrop-filter: blur(18px);
-		animation: none;
-	}
-	.stat b {
-		font-size: 1.45rem;
-	}
-	.facts {
-		grid-template-columns: minmax(0, 1fr);
-	}
-	.hero__title {
-		margin-top: 1rem;
-		font-size: 1.9rem;
-	}
-	.hero__sub {
-		margin: 0.2rem auto 0;
-		font-size: 1rem;
-	}
-	.panel {
-		align-items: stretch;
-		padding: 0;
-	}
-	.card {
-		max-width: none;
-		padding: 1.8rem 1.4rem 1.6rem;
-		border-radius: 1.8rem 1.8rem 0 0;
-		/* лист продолжается блоком «о предприятии» — без боковых рамок, чтобы не было шва */
-		border-width: 1px 0 0;
-		box-shadow: 0 -20px 60px -20px rgba(0, 0, 0, 0.5);
-		animation-name: sheet-in;
-	}
-	.card--shake {
-		animation: shake 420ms cubic-bezier(0.36, 0.07, 0.19, 0.97);
-	}
-	@keyframes sheet-in {
-		from {
-			transform: translateY(40%);
-			opacity: 0;
-		}
-	}
-	/* на планшете форма не растягивается на всю ширину */
-	@media (min-width: 560px) {
-		.card,
-		.about {
-			width: 100%;
-			max-width: 30rem;
-			margin: 0 auto;
-		}
-	}
+	.auth { --mark-size: 4.5rem; grid-template-columns: minmax(0, 1fr); align-content: center; padding: 1.5rem 1rem; gap: 1.5rem; }
+	.left { max-width: 25rem; padding: 0; }
+	.hero { justify-content: center; gap: 1rem; }
+	.hero__title { font-size: 2rem; }
+	.hero__sub { font-size: 0.95rem; margin-top: 0.2rem; }
+	.panel { padding: 0; }
+	.card { padding: 1.8rem 1.4rem; }
+}
+@media (max-width: 390px) {
+	.hero { --mark-size: 3.5rem; }
+	.hero__title { font-size: 1.7rem; }
 }
 @media (prefers-reduced-motion: reduce) {
-	.glow,
-	.card,
-	.hero__title,
-	.hero__sub,
-	.about,
-	.stat,
-	.fact {
-		animation: none;
-	}
+	.glow, .card, .hero__title, .hero__sub { animation: none; }
 }
 </style>

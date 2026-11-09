@@ -40,7 +40,6 @@ const statuses = ref([])
 const hotelId = ref(null)
 const from = ref(route.query.from || ymd(new Date()))
 const span = ref(Number(route.query.span) || 30)
-const classFilter = ref("")
 const search = ref("")
 const searchEl = ref(null)
 const showHelp = ref(false)
@@ -121,12 +120,10 @@ const roomHasFree = (room) => (room.beds || []).some((b) => (busyNights.value.ge
 const rooms = computed(() =>
 	data.value.rooms.filter(
 		(r) =>
-			(!classFilter.value || r.class_name === classFilter.value) &&
 			(floorFilter.value === "" || String(r.floor ?? 1) === String(floorFilter.value)) &&
 			(!onlyFree.value || roomHasFree(r)),
 	),
 )
-const classOptions = computed(() => [...new Set(data.value.rooms.map((r) => r.class_name).filter(Boolean))])
 
 const flatBeds = computed(() => {
 	const out = []
@@ -844,10 +841,6 @@ const selStyle = computed(() => {
 				<IconButton icon="info" label="Как пользоваться (?)" @click="showHelp = true" />
 			</div>
 			<div class="toolbar__row">
-				<Select v-model="classFilter" class="tb-small" title="Тип номера">
-					<option value="">Все типы номеров</option>
-					<option v-for="c in classOptions" :key="c" :value="c">{{ c }}</option>
-				</Select>
 				<Select v-if="floorOptions.length > 1" v-model="floorFilter" class="tb-small" title="Этаж">
 					<option value="">Все этажи</option>
 					<option v-for="fl in floorOptions" :key="fl" :value="fl">{{ fl }} этаж</option>
@@ -898,7 +891,7 @@ const selStyle = computed(() => {
 					<div class="rowlabels">
 						<div v-for="f in flatBeds" :key="f.bed.id" class="rowlabel" :class="{ hl: f.rowIndex === hoverRow }" :style="{ top: f.rowIndex * rowH + 'px' }">
 							<div class="num" :class="{ first: f.first }">
-								<template v-if="f.first"><b>№ {{ f.room.number }}</b><span class="cls">{{ f.room.class_name || "—" }}</span></template>
+								<template v-if="f.first"><b>№ {{ f.room.number }}</b><span class="cls">{{ f.room.beds.length }} мест</span></template>
 							</div>
 							<div class="bedname">{{ f.bed.label }}</div>
 						</div>
