@@ -35,6 +35,7 @@ export const useAuthStore = defineStore("auth", {
 			return r.user
 		},
 		setSession(r) {
+			disconnectRealtime()
 			setToken(r.token)
 			this.user = r.user
 			localStorage.setItem("noch_user", JSON.stringify(r.user))
@@ -58,6 +59,7 @@ export const useAuthStore = defineStore("auth", {
 			localStorage.removeItem("noch_user")
 			disconnectRealtime()
 			await dropPushOnLogout(token)
+			await fetch("/api/logout", { method: "POST" }).catch(() => {})
 			location.replace("/login")
 		},
 	},

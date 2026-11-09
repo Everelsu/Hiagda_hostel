@@ -1,0 +1,15 @@
+const test = require("node:test")
+const assert = require("node:assert/strict")
+const JSZip = require("jszip")
+const checkXlsx = require("../server/xlsx-limit")
+
+test("XLSX: повреждённый архив, слишком много элементов и ZIP-бомба отклоняются", async () => {
+	await assert.rejects(checkXlsx(Buffer.from("not a zip")))
+	let zip = new JSZip()
+	for (let i = 0; i < 1001; i++) zip.file(`${i}.xml`, "x")
+	await assert.rejects(checkXlsx(await zip.generateAsync({ type: "nodebuffer" })), /много файлов/)
+	zip = new JSZip().file("xl/worksheets/sheet1.xml", Buffer.alloc(51 * 1024 * 1024, 32))
+	const compressed = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" })
+	assert.ok(compressed.length < 100000)
+	await assert.rejects(checkXlsx(compressed), /большой XLSX/)
+})

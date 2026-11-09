@@ -6,13 +6,17 @@ const crypto = require("node:crypto")
 const http = require("node:http")
 const express = require("express")
 const cors = require("cors")
-const { comparePassword, hashPassword } = require("./passwords")
+const { comparePassword, hashPassword, validPassword } = require("./passwords")
 const multer = require("multer")
 const ExcelJS = require("exceljs")
+const sharp = require("sharp")
+const { authLimit, clearLogin, consume } = require("./rate-limit")
+const checkXlsx = require("./xlsx-limit")
+const uploadLimit = require("./upload-limit")
 
 const db = require("./db")
 const push = require("./push")
-const { sign, authenticate, requireRole, requireStaff, requireRepair, canRepair } = require("./auth")
+const { sign, authenticate, verifySession, requireRole, requireStaff, requireRepair, canRepair } = require("./auth")
 const { createRealtimeServer, STAFF_ROLES } = require("./realtime")
 const { detectColumns, isFio, titleCase } = require("./residents-import")
 const backups = require("./backups")
@@ -48,7 +52,6 @@ const STAGE_LABELS = { expected: "Ожидается", checked_in: "Прожив
 const stageLabel = (stage) => STAGE_LABELS[stage] || STAGE_LABELS.expected
 const publicUser = (u) => ({ id: u.id, username: u.username, full_name: u.full_name, role: u.role, resident_id: u.resident_id ?? null, must_change_password: !!u.must_change_password })
 const ISSUE_STATUSES = ["Новая", "В работе", "Починено"]
-const MIN_PASSWORD = 6
 // Системные статусы (Свободно / Ремонт) — это производные состояния, а не бронь.
 // «Свободно» = брони нет, «Ремонт» = room_blocks. Назначать их человеку нельзя.
 const systemStatus = async (id) => await db.prepare("SELECT name, code FROM statuses WHERE id = ? AND kind = 'system'").get(id)
@@ -57,7 +60,7 @@ const SYSTEM_STATUS_ERROR = {
 	repair: "«Ремонт» ставится на номер целиком (протяжка в календаре броней → «Поставить на ремонт»), а не бронью на человека.",
 }
 const systemStatusError = (st) => SYSTEM_STATUS_ERROR[st.code] || `Статус «${st.name}» системный и не назначается броням.`
-const weakPassword = (p) => !p || String(p).length < MIN_PASSWORD
+const weakPassword = (p) => !validPassword(p)
 const imagesFor = async (ownerType, ownerId) =>
 	await db.prepare("SELECT id, url FROM images WHERE owner_type = ? AND owner_id = ? ORDER BY sort, id").all(ownerType, ownerId)
 
@@ -112,25 +115,30 @@ function genPassword() {
 
 const app = express()
 app.use(cors())
-app.use(express.json())
+app.disable("x-powered-by")
+app.use((_req, res, next) => { res.set("X-Content-Type-Options", "nosniff"); next() })
+app.use(express.json({ inflate: false }))
 
-const upload = multer({ storage: multer.memoryStorage() })
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 0, parts: 1 } })
 
 // UPLOADS_DIR — для тестов: уборка в них не должна видеть настоящие фото с диска
 const uploadsDir = process.env.UPLOADS_DIR || path.join(__dirname, "..", "data", "uploads")
 fs.mkdirSync(uploadsDir, { recursive: true })
 const IMAGE_MIME = { "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif" }
 const uploadImage = multer({
-	storage: multer.diskStorage({
-		destination: uploadsDir,
-		filename: (_req, file, cb) => {
-			const ext = IMAGE_MIME[file.mimetype] || path.extname(file.originalname) || ".bin"
-			cb(null, `${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`)
-		},
-	}),
-	limits: { fileSize: 5 * 1024 * 1024 },
-	fileFilter: (_req, file, cb) => cb(null, file.mimetype in IMAGE_MIME),
+ storage: multer.memoryStorage(),
+ limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 0, parts: 1 },
+ fileFilter: (_req, file, cb) => cb(null, file.mimetype in IMAGE_MIME),
 })
+const uploadCookieOptions = (req) => ({ httpOnly: true, sameSite: "strict", secure: req.secure || req.get("x-forwarded-proto") === "https", path: "/uploads" })
+function uploadCookie(req, res, token) {
+ res.cookie("hiagda_upload", token, uploadCookieOptions(req))
+}
+function session(req, res, user) {
+ const token = sign(user)
+ uploadCookie(req, res, token)
+ return { token, user: publicUser(user) }
+}
 
 const api = express.Router()
 
@@ -161,10 +169,10 @@ async function issueRecoveryCodes(tx, userId) {
 	return codes
 }
 
-api.post("/register-admin", async (req, res) => {
+api.post("/register-admin", authLimit, async (req, res) => {
 	const { username, password, full_name } = req.body || {}
 	if (typeof username !== "string" || !username.trim()) return res.status(400).json({ error: "Укажите логин" })
-	if (typeof password !== "string" || weakPassword(password) || password.length > 72) return res.status(400).json({ error: "Пароль должен содержать от 6 до 72 символов" })
+	if (weakPassword(password)) return res.status(400).json({ error: "Пароль: минимум 6 символов, максимум 72 байта UTF-8" })
 	const result = await db.tx(async (tx) => {
 		// Создание первого администратора должно оставаться единственным и при двух одновременных запросах.
 		await tx.query("SELECT pg_advisory_xact_lock(415092002)")
@@ -175,15 +183,16 @@ api.post("/register-admin", async (req, res) => {
 		return { token: sign(user), user: publicUser(user), recovery_codes: await issueRecoveryCodes(tx, user.id) }
 	})
 	if (!result) return res.status(403).json({ error: "Администратор уже создан" })
+	uploadCookie(req, res, result.token)
 	res.set("Cache-Control", "no-store").json(result)
 })
 
-api.post("/recover-admin", async (req, res) => {
+api.post("/recover-admin", authLimit, async (req, res) => {
 	const { username, code, password } = req.body || {}
 	if (typeof username !== "string" || typeof code !== "string" || !/^[a-f0-9]{32}$/i.test(code.trim().replace(/-/g, ""))) {
 		return res.status(400).json({ error: "Укажите логин и резервный код" })
 	}
-	if (typeof password !== "string" || weakPassword(password) || password.length > 72) return res.status(400).json({ error: "Пароль должен содержать от 6 до 72 символов" })
+	if (weakPassword(password)) return res.status(400).json({ error: "Пароль: минимум 6 символов, максимум 72 байта UTF-8" })
 	const user = await db.tx(async (tx) => {
 		const user = await tx.prepare("SELECT * FROM users WHERE username = ? AND role = 'admin' FOR UPDATE").get(username.trim())
 		if (!user) return null
@@ -212,17 +221,21 @@ api.get("/health", async (_req, res) => {
 
 api.get("/public-config", (_req, res) => res.json({ yandexMapsKey: process.env.YANDEX_MAPS_KEY || null }))
 
-api.post("/login", async (req, res) => {
+api.post("/login", authLimit, async (req, res) => {
 	const { username, password } = req.body || {}
 	if (typeof username !== "string" || typeof password !== "string") return res.status(400).json({ error: "Укажите логин и пароль" })
 	const user = await db.prepare("SELECT * FROM users WHERE username = ?").get(username)
 	if (!user || !await comparePassword(password, user.password_hash)) {
 		return res.status(401).json({ error: "Неверный логин или пароль" })
 	}
-	res.json({ token: sign(user), user: publicUser(user) })
+	await clearLogin(username)
+	res.set("Cache-Control", "no-store").json(session(req, res, user))
 })
 
+api.post("/logout", (req, res) => { res.clearCookie("hiagda_upload", uploadCookieOptions(req)); res.json({ ok: true }) })
+
 api.use(authenticate)
+api.use((req, res, next) => { uploadCookie(req, res, req.headers.authorization.slice(7)); next() })
 
 const AUDIT_LABELS = [
 	[/^\/placements/, "Размещение"],
@@ -269,7 +282,7 @@ api.use((req, res, next) => {
 	next()
 })
 
-api.get("/me", async (req, res) => res.json(req.user))
+api.get("/me", async (req, res) => { uploadCookie(req, res, req.headers.authorization.slice(7)); res.set("Cache-Control", "no-store").json(req.user) })
 
 api.post("/me/recovery-codes", requireRole("admin"), async (req, res) => {
 	const { password } = req.body || {}
@@ -285,13 +298,15 @@ api.post("/me/recovery-codes", requireRole("admin"), async (req, res) => {
 
 api.post("/me/password", async (req, res) => {
 	const { current, next } = req.body || {}
-	if (weakPassword(next)) return res.status(400).json({ error: `Новый пароль слишком короткий (мин. ${MIN_PASSWORD} символов)` })
+	if (weakPassword(next)) return res.status(400).json({ error: `Пароль: минимум 6 символов, максимум 72 байта UTF-8` })
 	const user = await db.prepare("SELECT * FROM users WHERE id = ?").get(req.user.id)
 	if (!user || !await comparePassword(current, user.password_hash)) {
 		return res.status(400).json({ error: "Текущий пароль неверный" })
 	}
-	await db.prepare("UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?").run(await hashPassword(next), req.user.id)
-	res.json({ ok: true })
+ const updated = await db.query("UPDATE users SET password_hash = $1, must_change_password = 0, auth_version = auth_version + 1 WHERE id = $2 AND auth_version = $3 RETURNING *", [await hashPassword(next), req.user.id, req.user.auth_version ?? 0])
+ if (!updated.rows.length) return res.status(409).json({ error: "Пароль уже изменён. Войдите снова." })
+ realtime?.disconnectUser(req.user.id)
+ res.set("Cache-Control", "no-store").json({ ok: true, ...session(req, res, updated.rows[0]) })
 })
 
 async function activePlacement(residentId) {
@@ -461,6 +476,7 @@ api.put("/me/profile", async (req, res) => {
 	const rid = req.user.resident_id
 	if (!rid) return res.status(400).json({ error: "Профиль не привязан" })
 	const { about, photo, phone, show_contacts } = req.body || {}
+	await checkAttachment(req.user, photo)
 	await db.prepare("UPDATE residents SET about = ?, photo = ?, phone = ?, show_contacts = ? WHERE id = ?").run(
 		about ?? null,
 		photo ?? null,
@@ -481,6 +497,7 @@ api.get("/me/issues/count", async (req, res) => {
 
 api.post("/me/issues", async (req, res) => {
 	const { room_id, amenity_name, comment, photo } = req.body || {}
+	await checkAttachment(req.user, photo)
 	if (!room_id) return res.status(400).json({ error: "Не указан ID комнаты" })
 	if (!comment || !comment.trim()) return res.status(400).json({ error: "Пожалуйста, опишите проблему" })
 	// Вахтовик подаёт заявку только по своему номеру; персонал — по любому.
@@ -507,9 +524,51 @@ api.post("/me/issues", async (req, res) => {
 })
 
 
-api.post("/upload", uploadImage.single("file"), async (req, res) => {
-	if (!req.file) return res.status(400).json({ error: "Файл не загружен (только изображения до 5 МБ)" })
-	res.json({ url: `/uploads/${req.file.filename}` })
+async function canReadUpload(user, url) {
+ if (STAFF_ROLES.has(user.role)) return true
+ const file = await db.prepare("SELECT user_id FROM uploaded_files WHERE name = ?").get(url.slice(9))
+ if (file?.user_id === user.id) return true
+ const rid = user.resident_id
+ if (!rid) return false
+ if (await db.prepare("SELECT 1 FROM residents WHERE id = ? AND photo = ?").get(rid, url)) return true
+ const pl = await activePlacement(rid)
+ if (pl) {
+  if (await db.prepare(`SELECT 1 FROM residents r JOIN placements p ON p.resident_id = r.id JOIN beds b ON b.id = p.bed_id
+   WHERE r.photo = ? AND b.room_id = ? AND p.stage <> 'cancelled' AND p.date_from < ? AND p.date_to > ? LIMIT 1`).get(url, pl.room_id, pl.date_to, pl.date_from)) return true
+  if (await db.prepare(`SELECT 1 FROM images WHERE url = ? AND ((owner_type = 'hotel' AND owner_id = ?) OR (owner_type = 'room' AND owner_id = ?)) LIMIT 1`).get(url, pl.hotel_id, pl.room_id)) return true
+  if (await db.prepare("SELECT 1 FROM floor_images WHERE url = ? AND hotel_id = ? AND floor = ? LIMIT 1").get(url, pl.hotel_id, pl.floor)) return true
+ }
+ const issues = await db.prepare(`SELECT ri.user_id, ri.room_id FROM room_issues ri WHERE ri.photo = ?
+  UNION SELECT ri.user_id, ri.room_id FROM issue_comments ic JOIN room_issues ri ON ri.id = ic.issue_id WHERE ic.photo = ?`).all(url, url)
+ return issues.some((issue) => issue.user_id === user.id || (pl && Number(issue.room_id) === Number(pl.room_id)))
+}
+async function checkAttachment(user, url) {
+ if (url == null || url === "") return
+ if (typeof url !== "string" || !/^\/uploads\/[\w.-]+$/.test(url)) throw Object.assign(new Error("Сначала загрузите изображение"), { status: 400 })
+ if (!fs.existsSync(path.join(uploadsDir, url.slice(9))) || !await canReadUpload(user, url)) throw Object.assign(new Error("Нет доступа к изображению"), { status: 403 })
+}
+api.post("/upload", uploadLimit(4), async (req, res, next) => {
+ const retry = await consume(`upload:${req.user.id}`, 10, 60)
+ if (retry) return res.set("Retry-After", String(retry)).status(429).json({ error: "Слишком много загрузок" })
+ next()
+}, uploadImage.single("file"), async (req, res) => {
+ if (!req.file) return res.status(400).json({ error: "Файл не загружен (только изображения до 5 МБ)" })
+ let buffer
+ try {
+  const image = sharp(req.file.buffer, { limitInputPixels: 16000000, failOn: "warning" })
+  const meta = await image.metadata()
+  if (!["jpeg", "png", "webp", "gif"].includes(meta.format)) throw new Error("format")
+  buffer = await image.rotate().webp({ quality: 85 }).toBuffer()
+ } catch { return res.status(400).json({ error: "Не удалось прочитать изображение (максимум 16 мегапикселей)" }) }
+ const name = `${crypto.randomUUID()}.webp`
+ await db.tx(async (tx) => {
+  await tx.prepare("SELECT id FROM users WHERE id = ? FOR UPDATE").get(req.user.id)
+  const quota = await tx.prepare("SELECT COUNT(*) c, COALESCE(SUM(size), 0) bytes FROM uploaded_files WHERE user_id = ?").get(req.user.id)
+  if (Number(quota.c) >= 500 || Number(quota.bytes) + buffer.length > 100 * 1024 * 1024) throw Object.assign(new Error("Лимит изображений исчерпан. Обратитесь к администратору."), { status: 413 })
+  await tx.query("INSERT INTO uploaded_files (name, user_id, size) VALUES ($1,$2,$3)", [name, req.user.id, buffer.length])
+  await fs.promises.writeFile(path.join(uploadsDir, name), buffer, { flag: "wx" })
+ }).catch(async (e) => { await fs.promises.unlink(path.join(uploadsDir, name)).catch(() => {}); throw e })
+ res.json({ url: `/uploads/${name}` })
 })
 
 const isStaffUser = (u) => u?.role === "admin" || u?.role === "editor" || u?.role === "maintenance"
@@ -604,7 +663,7 @@ api.get("/me/issues", async (req, res) => res.json(await myIssues(req.user)))
 api.get("/me/push", async (_req, res) => res.json({ key: await push.publicKey() }))
 api.post("/me/push", async (req, res) => {
 	const { endpoint, keys } = req.body || {}
-	if (!String(endpoint || "").startsWith("https://") || !keys?.p256dh || !keys?.auth) return res.status(400).json({ error: "Неверная подписка" })
+	if (!push.validSubscription({ endpoint, keys })) return res.status(400).json({ error: "Неверная подписка" })
 	await db
 		.prepare(
 			`INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth) VALUES (?,?,?,?)
@@ -690,7 +749,7 @@ api.post("/issues/:id/comments", async (req, res) => {
 		})
 	const text = (req.body?.text || "").trim()
 	const photo = req.body?.photo || null
-	if (photo && !/^\/uploads\/[\w.-]+$/.test(photo)) return res.status(400).json({ error: "Сначала загрузите фото" })
+	await checkAttachment(req.user, photo)
 	if (!text && !photo) return res.status(400).json({ error: "Введите сообщение" })
 	const info = await db.prepare("INSERT INTO issue_comments (issue_id, user_id, text, photo) VALUES (?,?,?,?)").run(req.params.id, req.user.id, text, photo)
 	// Заявка общая на номер — сообщение видят и те, кто живёт в нём сейчас
@@ -1203,7 +1262,7 @@ api.put("/plan/image", requireRole("editor"), async (req, res) => {
 	const floor = Number(req.body?.floor)
 	const url = req.body?.url || null
 	if (!hotelId || !Number.isFinite(floor)) return res.status(400).json({ error: "Укажите гостиницу и этаж" })
-	if (url && !/^\/uploads\/[\w.-]+$/.test(url)) return res.status(400).json({ error: "Сначала загрузите изображение" })
+	await checkAttachment(req.user, url)
 	if (url) {
 		await db
 			.prepare("INSERT INTO floor_images (hotel_id, floor, url) VALUES (?,?,?) ON CONFLICT (hotel_id, floor) DO UPDATE SET url = EXCLUDED.url")
@@ -1295,7 +1354,7 @@ api.post("/users", requireRole("admin"), async (req, res) => {
 	if (!username || !ROLES.includes(role)) {
 		return res.status(400).json({ error: "Заполните логин и роль" })
 	}
-	if (weakPassword(password)) return res.status(400).json({ error: `Пароль слишком короткий (мин. ${MIN_PASSWORD} символов)` })
+	if (weakPassword(password)) return res.status(400).json({ error: `Пароль: минимум 6 символов, максимум 72 байта UTF-8` })
 	if (role === "viewer" && !resident_id) {
 		return res.status(400).json({ error: "Для роли «Просмотр» выберите проживающего" })
 	}
@@ -1327,16 +1386,13 @@ api.put("/users/:id", requireRole("admin"), async (req, res) => {
 	if (nextRole === "viewer" && !resident_id) {
 		return res.status(400).json({ error: "Для роли «Просмотр» выберите проживающего" })
 	}
-	await db.prepare("UPDATE users SET full_name = ?, role = ?, resident_id = ? WHERE id = ?").run(
-		full_name ?? target.full_name,
-		nextRole,
-		resident_id,
-		id,
-	)
-	if (password !== undefined && password !== "") {
-		if (weakPassword(password)) return res.status(400).json({ error: `Пароль слишком короткий (мин. ${MIN_PASSWORD} символов)` })
-		await db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(await hashPassword(password), id)
-	}
+ const reset = password !== undefined && password !== ""
+ if (reset && weakPassword(password)) return res.status(400).json({ error: "Пароль: минимум 6 символов, максимум 72 байта UTF-8" })
+ const revoke = reset || nextRole !== target.role || resident_id !== target.resident_id
+ await db.query(`UPDATE users SET full_name = $1, role = $2, resident_id = $3,
+ password_hash = COALESCE($4, password_hash), auth_version = auth_version + $5 WHERE id = $6`,
+ [full_name ?? target.full_name, nextRole, resident_id, reset ? await hashPassword(password) : null, revoke ? 1 : 0, id])
+ if (revoke) realtime?.disconnectUser(id)
 	res.json({ ok: true })
 })
 
@@ -1348,6 +1404,7 @@ api.delete("/users/:id", requireRole("admin"), async (req, res) => {
 		return res.status(400).json({ error: "Нельзя удалить последнего администратора" })
 	}
 	await db.prepare("DELETE FROM users WHERE id = ?").run(id)
+	realtime?.disconnectUser(id)
 	res.json({ ok: true })
 })
 
@@ -1356,7 +1413,8 @@ async function issueAccount(resident, conn = db) {
 	const password = genPassword()
 	const hash = await hashPassword(password)
 	if (existing) {
-		await conn.prepare("UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?").run(hash, existing.id)
+		await conn.prepare("UPDATE users SET password_hash = ?, must_change_password = 1, auth_version = auth_version + 1 WHERE id = ?").run(hash, existing.id)
+		realtime?.disconnectUser(existing.id)
 		return { username: existing.username, password, reset: true }
 	}
 	const username = await genUsername(resident, conn)
@@ -1377,7 +1435,9 @@ api.post("/residents/:id/account", requireRole("admin"), async (req, res) => {
 })
 
 api.delete("/residents/:id/account", requireRole("admin"), async (req, res) => {
+	const users = await db.prepare("SELECT id FROM users WHERE resident_id = ? AND role = 'viewer'").all(req.params.id)
 	await db.prepare("DELETE FROM users WHERE resident_id = ? AND role = 'viewer'").run(req.params.id)
+	for (const user of users) realtime?.disconnectUser(user.id)
 	res.json({ ok: true })
 })
 
@@ -1918,7 +1978,9 @@ api.delete("/residents/:id/photo", requireRole("editor"), async (req, res) => {
 api.delete("/residents/:id", requireRole("editor"), async (req, res) => {
 	const id = req.params.id
 	await db.tx(async (t) => {
+		const users = await t.prepare("SELECT id FROM users WHERE resident_id = ? AND role = 'viewer'").all(id)
 		await t.prepare("DELETE FROM users WHERE resident_id = ? AND role = 'viewer'").run(id)
+		for (const user of users) realtime?.disconnectUser(user.id)
 		await t.prepare("DELETE FROM reviews WHERE resident_id = ?").run(id)
 		await t.prepare("DELETE FROM placements WHERE resident_id = ?").run(id)
 		await t.prepare("DELETE FROM residents WHERE id = ?").run(id)
@@ -1984,8 +2046,8 @@ api.get("/rack", async (req, res) => {
 
 // Пересечение считаем по «полудням»: день выезда свободен для нового заезда (пересменка).
 // Брони [a1,a2] и [b1,b2] конфликтуют ⟺ a1 < b2 И b1 < a2. Отменённые не блокируют.
-async function findConflict(bedId, from, to, excludeId) {
-	return await db
+async function findConflict(bedId, from, to, excludeId, conn = db) {
+	return await conn
 		.prepare(
 			`SELECT p.date_from, p.date_to, COALESCE(r.full_name, s.name) AS who
 			 FROM placements p
@@ -2000,8 +2062,8 @@ async function findConflict(bedId, from, to, excludeId) {
 // Ремонт [X,Y] делает номер недоступным по ночь Y включительно, то есть занимает [X, Y+1).
 // Бронь [from,to) пересекается с ним ⟺ X < to И from <= Y: ремонт, начинающийся в день
 // выезда, брони не мешает — человек к этому моменту уже съехал.
-async function findBlock(bedId, from, to) {
-	return await db
+async function findBlock(bedId, from, to, conn = db) {
+	return await conn
 		.prepare(
 			`SELECT rb.date_from, rb.date_to, rb.reason
 			 FROM room_blocks rb
@@ -2044,19 +2106,16 @@ api.post("/placements", requireRole("editor"), async (req, res) => {
 	const sysNew = await systemStatus(status_id)
 	if (sysNew) return res.status(400).json({ error: systemStatusError(sysNew) })
 	if (!(nights(date_from, date_to) >= 1)) return res.status(400).json({ error: "Выезд должен быть позже заезда: бронь — минимум одна ночь" })
-	const conflict = await findConflict(bed_id, date_from, date_to)
-	if (conflict) {
-		return res.status(409).json({
-			error: `Место занято: ${conflict.who} (${conflict.date_from} – ${conflict.date_to})`,
-		})
-	}
-	const block = await findBlock(bed_id, date_from, date_to)
-	if (block) {
-		return res.status(409).json({ error: `Номер на ремонте: ${block.date_from} – ${block.date_to}${block.reason ? ` · ${block.reason}` : ""}` })
-	}
-	const info = await db
-		.prepare("INSERT INTO placements (bed_id, resident_id, status_id, stage, date_from, date_to, comment) VALUES (?,?,?,?,?,?,?)")
-		.run(bed_id, resident_id || null, status_id, stage, date_from, date_to, comment || null)
+ const info = await db.tx(async (tx) => {
+  // Сначала занимаем место, затем проверяем период: конкуренты не входят одновременно в EXCLUDE-индекс.
+  await tx.query("SELECT pg_advisory_xact_lock(415092003, $1::int)", [bed_id])
+  const conflict = await findConflict(bed_id, date_from, date_to, null, tx)
+  if (conflict) throw Object.assign(new Error(`Место занято: ${conflict.who} (${conflict.date_from} – ${conflict.date_to})`), { status: 409 })
+  const block = await findBlock(bed_id, date_from, date_to, tx)
+  if (block) throw Object.assign(new Error(`Номер на ремонте: ${block.date_from} – ${block.date_to}`), { status: 409 })
+  return tx.prepare("INSERT INTO placements (bed_id, resident_id, status_id, stage, date_from, date_to, comment) VALUES (?,?,?,?,?,?,?)")
+   .run(bed_id, resident_id || null, status_id, stage, date_from, date_to, comment || null)
+ })
 	broadcastToStaff("rack:changed", { hotelId: await bedHotelId(bed_id) })
 	res.json({ id: info.lastInsertRowid })
 })
@@ -2094,7 +2153,10 @@ api.put("/placements/:id", requireRole("editor"), async (req, res) => {
 		const block = await findBlock(bedId, date_from, date_to)
 		if (block) return res.status(409).json({ error: `Номер на ремонте: ${block.date_from} – ${block.date_to}${block.reason ? ` · ${block.reason}` : ""}` })
 	}
-	await db.prepare("UPDATE placements SET bed_id=?, resident_id=?, status_id=?, stage=?, date_from=?, date_to=?, comment=? WHERE id=?").run(
+ await db.tx(async (tx) => {
+  for (const id of [...new Set([Number(current.bed_id), Number(bedId)])].sort((a,b) => a-b)) await tx.query("SELECT pg_advisory_xact_lock(415092003, $1::int)", [id])
+  if (stage !== "cancelled" && await findConflict(bedId, date_from, date_to, req.params.id, tx)) throw Object.assign(new Error("Место только что заняли. Обновите календарь."), { status: 409 })
+	await tx.prepare("UPDATE placements SET bed_id=?, resident_id=?, status_id=?, stage=?, date_from=?, date_to=?, comment=? WHERE id=?").run(
 		bedId,
 		resident_id || null,
 		status_id,
@@ -2104,13 +2166,14 @@ api.put("/placements/:id", requireRole("editor"), async (req, res) => {
 		comment || null,
 		req.params.id,
 	)
+ })
 	broadcastToStaff("rack:changed", { hotelId: await bedHotelId(bedId) })
 	res.json({ ok: true })
 })
 api.post("/placements/:id/stage", requireRole("editor"), async (req, res) => {
 	const stage = req.body?.stage
 	if (!STAGES.includes(stage)) return res.status(400).json({ error: "Неизвестная стадия брони" })
-	const current = await db.prepare("SELECT p.stage, b.room_id FROM placements p JOIN beds b ON b.id = p.bed_id WHERE p.id = ?").get(req.params.id)
+	const current = await db.prepare("SELECT p.stage, p.bed_id, b.room_id FROM placements p JOIN beds b ON b.id = p.bed_id WHERE p.id = ?").get(req.params.id)
 	if (!current) return res.status(404).json({ error: "Размещение не найдено" })
 	if (!canTransition(current.stage, stage)) {
 		return res.status(409).json({ error: "Недопустимый переход стадии брони" })
@@ -2118,7 +2181,10 @@ api.post("/placements/:id/stage", requireRole("editor"), async (req, res) => {
 	// Вместе со стадией меняется и цвет, если у брони стандартный (привязанный) статус
 	const cur = await db.prepare("SELECT status_id FROM placements WHERE id = ?").get(req.params.id)
 	const statusId = await resolveStatus(cur.status_id, stage)
-	await db.prepare("UPDATE placements SET stage = ?, status_id = ? WHERE id = ?").run(stage, statusId, req.params.id)
+	await db.tx(async (tx) => {
+		await tx.query("SELECT pg_advisory_xact_lock(415092003, $1::int)", [current.bed_id])
+		await tx.prepare("UPDATE placements SET stage = ?, status_id = ? WHERE id = ?").run(stage, statusId, req.params.id)
+	})
 	broadcastToStaff("rack:changed", { hotelId: await roomHotelId(current.room_id) })
 	res.json({ ok: true })
 })
@@ -2192,17 +2258,19 @@ api.get("/report/resident/:id", async (req, res) => {
 // Импорт кадровой выгрузки. Два шага: ?dry=1 — только разбор и план (что добавится,
 // что обновится, что пропущено), без записи; без dry — то же самое, но с записью.
 // Оператор видит план до того, как в базе что-то поменялось.
-api.post("/import/residents", requireRole("editor"), upload.single("file"), async (req, res) => {
+api.post("/import/residents", requireRole("editor"), uploadLimit(1), upload.single("file"), async (req, res) => {
 	if (!req.file) return res.status(400).json({ error: "Файл не получен" })
 	const dry = req.query.dry === "1"
 	const wb = new ExcelJS.Workbook()
 	try {
+		await checkXlsx(req.file.buffer)
 		await wb.xlsx.load(req.file.buffer)
 	} catch {
 		return res.status(400).json({ error: "Не удалось прочитать файл. Нужен Excel в формате .xlsx" })
 	}
 	const ws = wb.worksheets[0]
 	if (!ws) return res.status(400).json({ error: "В файле нет листов" })
+	if (ws.rowCount > 10000 || ws.columnCount > 64) return res.status(413).json({ error: "Максимум 10000 строк и 64 колонки" })
 
 	const cellText = (cell) => {
 		const v = cell?.value
@@ -2461,7 +2529,12 @@ const distDir = path.join(__dirname, "..", "dist")
 
 // Единая точка для сбоев, до которых не добрались проверки в обработчиках.
 api.use((err, req, res, _next) => {
-	if (err.status === 503) return res.status(503).json({ error: err.message })
+	if (err instanceof multer.MulterError) return res.status(err.code === "LIMIT_FILE_SIZE" ? 413 : 400).json({ error: "Превышен лимит загрузки" })
+	if ([400, 403, 409, 413, 429, 503].includes(err.status)) return res.status(err.status).json({ error: err.message })
+	// Конкурирующие INSERT в EXCLUDE-индекс могут завершаться и deadlock, и exclusion violation.
+	if (err.code === "40P01" && /^\/placements(?:\/|$)/.test(req.path)) {
+		return res.status(409).json({ error: "Бронь одновременно изменяет другой оператор. Обновите календарь и повторите." })
+	}
 	// 23P01 — сработало EXCLUDE-ограничение на пересечение броней. Это не поломка,
 	// а гонка двух одновременных бронирований: второму отвечаем как обычному конфликту.
 	if (err?.code === "23P01" && err?.constraint === "placements_no_overlap") {
@@ -2482,7 +2555,17 @@ app.all("/api/*", async (req, res) => {
 	})
 })
 
-app.use("/uploads", express.static(uploadsDir))
+app.use("/uploads", async (req, res, next) => {
+ try {
+  const bearer = req.get("authorization")
+  const cookie = req.headers.cookie?.split(";").map((s) => s.trim()).find((s) => s.startsWith("hiagda_upload="))?.slice(14)
+  const user = await verifySession(bearer?.startsWith("Bearer ") ? bearer.slice(7) : cookie || "")
+  const url = `/uploads${req.path}`
+  if (!/^\/uploads\/[\w.-]+$/.test(url) || !await canReadUpload(user, url)) return res.sendStatus(403)
+  res.set("Cache-Control", "private, no-store")
+  next()
+ } catch { res.sendStatus(401) }
+}, express.static(uploadsDir, { cacheControl: false, fallthrough: false }))
 app.use(express.static(publicDir, { index: false }))
 app.get("/legacy", async (_req, res) => res.sendFile(path.join(publicDir, "index.html")))
 

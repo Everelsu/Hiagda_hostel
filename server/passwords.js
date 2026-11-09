@@ -1,6 +1,9 @@
 const { Worker, isMainThread, parentPort } = require("node:worker_threads")
 const { availableParallelism } = require("node:os")
 
+const validPassword = (p) => typeof p === "string" && p.length >= 6 && Buffer.byteLength(p, "utf8") <= 72
+module.exports.validPassword = validPassword
+
 if (!isMainThread) {
 	const bcrypt = require("bcryptjs")
 	parentPort.on("message", ({ operation, password, hash }) => {
@@ -48,6 +51,6 @@ if (!isMainThread) {
 		})
 	}
 	module.exports.comparePassword = (password, hash) =>
-		typeof password !== "string" || typeof hash !== "string" ? Promise.resolve(false) : submit("compare", password, hash)
-	module.exports.hashPassword = (password) => submit("hash", password)
+		typeof password !== "string" || Buffer.byteLength(password, "utf8") > 72 || typeof hash !== "string" ? Promise.resolve(false) : submit("compare", password, hash)
+	module.exports.hashPassword = (password) => validPassword(password) ? submit("hash", password) : Promise.reject(Object.assign(new Error("Пароль: минимум 6 символов, максимум 72 байта UTF-8"), { status: 400 }))
 }

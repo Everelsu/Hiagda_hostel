@@ -1,5 +1,6 @@
 <script setup>
 import { ref, onMounted, onUnmounted } from "vue"
+import { get } from "@/api/client"
 import { useAuthStore } from "@/stores/auth"
 import ToastHost from "@/ui/ToastHost.vue"
 import ConfirmHost from "@/ui/ConfirmHost.vue"
@@ -38,7 +39,7 @@ onMounted(() => {
 	serverVersion().then((v) => (loadedVersion = v))
 	window.addEventListener("online", setOnline)
 	window.addEventListener("offline", setOffline)
-	if (auth.isAuthed) connectRealtime()
+	if (auth.isAuthed) { get("/me").catch(() => {}); connectRealtime() }
 })
 onUnmounted(() => {
 	window.removeEventListener("noch:unauthorized", onUnauthorized)

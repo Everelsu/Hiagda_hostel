@@ -95,7 +95,7 @@ async function changePassword() {
 	if (!newPass.value) return
 	savingPass.value = true
 	try {
-		await post("/me/password", { current: curPass.value, next: newPass.value })
+		auth.setSession(await post("/me/password", { current: curPass.value, next: newPass.value }))
 		curPass.value = newPass.value = ""
 		toast.success("Пароль изменён")
 	} catch (e) {

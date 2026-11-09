@@ -157,6 +157,7 @@ async function cleanup() {
 		if (refs.has(f.name)) continue
 		if (!oldSet.has(f.name) && now - f.mtime <= DAY) continue
 		if (rm(f.name)) {
+			await db.query("DELETE FROM uploaded_files WHERE name = $1", [f.name])
 			freed += f.size
 			files++
 		}

@@ -31,6 +31,14 @@ function testDatabaseUrl() {
 let base
 let server
 
+async function uploadPhoto(token, content) {
+ const form = new FormData()
+ const image = content || await require("sharp")({ create: { width: 2, height: 2, channels: 3, background: "red" } }).png().toBuffer()
+ form.append("file", new Blob([image], { type: "image/png" }), "test.png")
+ const res = await fetch(base + "/upload", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: form })
+ return { status: res.status, json: await res.json() }
+}
+
 test.before(async () => {
 	const url = testDatabaseUrl()
 	if (/\/nochotel(\?|$)/.test(new URL(url).pathname + (new URL(url).search || ""))) {
@@ -81,7 +89,7 @@ async function call(method, url, { token, body } = {}) {
 	})
 	let json = null
 	try { json = await res.json() } catch {}
-	return { status: res.status, json }
+	return { status: res.status, json, headers: res.headers }
 }
 
 let initialRecoveryCodes
@@ -623,11 +631,13 @@ test("статус следует за стадией: «Заселить» пе
 test("фото плана этажа: ставится, отдаётся в /plan и убирается", async () => {
 	const hotels = (await call("GET", "/hotels", { token: adminToken })).json
 	const h = hotels[0].id
-	const set = await call("PUT", "/plan/image", { token: adminToken, body: { hotel_id: h, floor: 3, url: "/uploads/plan-test.png" } })
+	const photo1 = (await uploadPhoto(adminToken)).json.url
+	const photo2 = (await uploadPhoto(adminToken)).json.url
+	const set = await call("PUT", "/plan/image", { token: adminToken, body: { hotel_id: h, floor: 3, url: photo1 } })
 	assert.equal(set.status, 200)
 	// Повторная установка заменяет, а не дублирует
-	await call("PUT", "/plan/image", { token: adminToken, body: { hotel_id: h, floor: 3, url: "/uploads/plan-test2.png" } })
-	assert.equal((await call("GET", `/plan?hotel_id=${h}`, { token: adminToken })).json.images[3], "/uploads/plan-test2.png")
+	await call("PUT", "/plan/image", { token: adminToken, body: { hotel_id: h, floor: 3, url: photo2 } })
+	assert.equal((await call("GET", `/plan?hotel_id=${h}`, { token: adminToken })).json.images[3], photo2)
 	assert.equal((await call("PUT", "/plan/image", { token: adminToken, body: { hotel_id: h, floor: 3, url: "http://evil/x.png" } })).status, 400)
 	await call("PUT", "/plan/image", { token: adminToken, body: { hotel_id: h, floor: 3, url: null } })
 	assert.equal((await call("GET", `/plan?hotel_id=${h}`, { token: adminToken })).json.images[3], undefined)
@@ -695,7 +705,9 @@ test("отзывы видны следующим жильцам без имен�
 	assert.equal((await call("DELETE", `/reviews/${r.id}`, { token: adminToken })).status, 200)
 	assert.ok(!(await call("GET", "/me/overview", { token: b.token })).json.reviews.some((x) => x.id === r.id))
 
-	await call("PUT", "/me/profile", { token: a.token, body: { photo: "/uploads/x.jpg" } })
+	const profilePhoto = (await uploadPhoto(a.token)).json.url
+	assert.equal((await call("PUT", "/me/profile", { token: a.token, body: { photo: profilePhoto } })).status, 200)
+	assert.equal((await fetch(base.replace("/api", "") + profilePhoto, { headers: { Authorization: `Bearer ${b.token}` } })).status, 200, "сосед видит фото профиля")
 	assert.equal((await call("DELETE", `/residents/${a.id}/photo`, { token: a.token })).status, 403, "вахтовик не снимает фото через админский метод")
 	assert.equal((await call("DELETE", `/residents/${a.id}/photo`, { token: adminToken })).status, 200)
 	assert.equal((await call("GET", "/me/overview", { token: a.token })).json.resident.photo, null)
@@ -710,7 +722,9 @@ test("пуш-подписка: ключ выдаётся, мусор откло�
 	assert.equal((await call("GET", "/me/push", { token: me })).json.key, key.json.key, "ключ не меняется между запросами")
 
 	assert.equal((await call("POST", "/me/push", { token: me, body: { endpoint: "http://evil", keys: {} } })).status, 400)
-	const sub = { endpoint: "https://push.example.invalid/abc", keys: { p256dh: "x", auth: "y" } }
+	const ecdh = require("node:crypto").createECDH("prime256v1"); ecdh.generateKeys()
+	const sub = { endpoint: "https://fcm.googleapis.com/abc", keys: { p256dh: ecdh.getPublicKey().toString("base64url"), auth: require("node:crypto").randomBytes(16).toString("base64url") } }
+	for (const endpoint of ["https://127.0.0.1/private", "https://fcm.googleapis.com.evil.test/abc", "https://fcm.googleapis.com:8443/abc", "https://user@fcm.googleapis.com/abc"]) assert.equal((await call("POST", "/me/push", { token: me, body: { ...sub, endpoint } })).status, 400)
 	assert.equal((await call("POST", "/me/push", { token: me, body: sub })).status, 200)
 	assert.equal((await call("POST", "/me/push", { token: me, body: sub })).status, 200, "повторная подписка не падает на уникальности")
 	assert.equal((await call("POST", "/me/push/off", { token: me, body: { endpoint: sub.endpoint } })).status, 200)
@@ -723,10 +737,11 @@ test("заявка: фото в переписке, закрытая — тол�
 	const created = await call("POST", "/me/issues", { token: me, body: { room_id: ov.room.id, amenity_name: "Кран", comment: "капает" } })
 	const id = created.json.id
 
-	assert.equal((await call("POST", `/issues/${id}/comments`, { token: me, body: { photo: "/uploads/a.jpg" } })).status, 200, "фото без текста — можно")
+	const photo = (await uploadPhoto(me)).json.url
+	assert.equal((await call("POST", `/issues/${id}/comments`, { token: me, body: { photo } })).status, 200, "фото без текста — можно")
 	assert.equal((await call("POST", `/issues/${id}/comments`, { token: me, body: { photo: "http://evil/x.jpg" } })).status, 400)
 	const list = (await call("GET", `/issues/${id}/comments`, { token: me })).json
-	assert.equal(list.at(-1).photo, "/uploads/a.jpg")
+	assert.equal(list.at(-1).photo, photo)
 	assert.equal(list.at(-1).author_staff, false)
 
 	await call("PUT", `/issues/${id}/status`, { token: adminToken, body: { status: "Починено" } })
@@ -759,6 +774,8 @@ test("уборка: сироты и фото давно закрытых зая�
 	const acc = await call("POST", `/residents/${residentId}/account`, { token: adminToken })
 	const me = (await call("POST", "/login", { body: { username: acc.json.username, password: acc.json.password } })).json.token
 	const room = (await call("GET", "/me/overview", { token: me })).json.room.id
+	const uid = (await call("GET", "/me", { token: me })).json.id
+	for (const name of ["t-used.jpg", "t-closed.jpg", "t-chat.jpg"]) await db.query("INSERT INTO uploaded_files (name, user_id, size) VALUES ($1,$2,1000)", [name, uid])
 	await call("POST", "/me/issues", { token: me, body: { room_id: room, amenity_name: "Окно", comment: "дует", photo: "/uploads/t-used.jpg" } })
 	const closed = (await call("POST", "/me/issues", { token: me, body: { room_id: room, amenity_name: "Дверь", comment: "скрипит", photo: "/uploads/t-closed.jpg" } })).json.id
 	await call("POST", `/issues/${closed}/comments`, { token: me, body: { photo: "/uploads/t-chat.jpg" } })
@@ -832,6 +849,93 @@ test("Dashboard: ремонт исключён, счётчики не обрез
 		await db.prepare("DELETE FROM hotels WHERE id = ?").run(hotel)
 		await db.prepare("DELETE FROM residents WHERE id = ?").run(resident)
 	}
+})
+
+test("импорт: лимит multipart и числа строк", async () => {
+ const send = async (buffer) => {
+  const form = new FormData(); form.append("file", new Blob([buffer]), "test.xlsx")
+  return fetch(base + "/import/residents?dry=1", { method: "POST", headers: { Authorization: `Bearer ${adminToken}` }, body: form })
+ }
+ assert.equal((await send(Buffer.alloc(10 * 1024 * 1024 + 1))).status, 413)
+ const wb = new (require("exceljs").Workbook)()
+ const sheet = wb.addWorksheet("Residents"); sheet.getCell("A10001").value = "Иванов Иван Иванович"
+ assert.equal((await send(await wb.xlsx.writeBuffer())).status, 413)
+})
+
+test("30 одновременных броней: одна запись, остальные — 409", async () => {
+ for (let round = 0; round < 3; round++) {
+  const body = { bed_id: bedId, resident_id: residentId, status_id: statusId, date_from: `2040-0${round + 1}-01`, date_to: `2040-0${round + 1}-05` }
+  const results = await Promise.all(Array.from({ length: 30 }, () => call("POST", "/placements", { token: adminToken, body })))
+  assert.equal(results.filter((r) => r.status === 200).length, 1)
+  assert.equal(results.filter((r) => r.status === 409).length, 29)
+  const db = require("../server/db")
+  assert.equal((await db.prepare("SELECT COUNT(*) c FROM placements WHERE bed_id = ? AND date_from = ?").get(bedId, body.date_from)).c, 1)
+ }
+})
+
+test("безопасность: отзыв HTTP и WS, пароль в байтах, приватные загрузки и лимиты", async () => {
+ const db = require("../server/db")
+ const { WebSocket } = require("ws")
+ const created = await call("POST", "/users", { token: adminToken, body: { username: "security-editor", password: "Editor-secret-1", role: "editor" } })
+ const id = created.json.id
+ let login = await call("POST", "/login", { body: { username: "security-editor", password: "Editor-secret-1" } })
+ let token = login.json.token
+ const socket = async (t) => { const ws = new WebSocket(base.replace("http:", "ws:").replace("/api", "/ws") + "?token=" + t); await once(ws, "message"); return ws }
+ let ws = await socket(token)
+ let closed = once(ws, "close")
+ const changed = await call("POST", "/me/password", { token, body: { current: "Editor-secret-1", next: "Editor-secret-2" } })
+ assert.equal(changed.status, 200)
+ await closed
+ assert.equal((await call("GET", "/me", { token })).status, 401)
+ token = changed.json.token
+ assert.equal((await call("GET", "/me", { token })).status, 200)
+ for (const password of ["я".repeat(37), "a".repeat(73), {}, null]) assert.equal((await call("POST", "/me/password", { token, body: { current: "Editor-secret-2", next: password } })).status, 400)
+ assert.equal((await call("POST", "/me/password", { token, body: { current: "Editor-secret-2", next: "a".repeat(72) } })).status, 200)
+ assert.equal((await call("POST", "/login", { body: { username: "security-editor", password: "a".repeat(72) + "tail" } })).status, 401)
+ login = await call("POST", "/login", { body: { username: "security-editor", password: "a".repeat(72) } }); token = login.json.token
+ ws = await socket(token); closed = once(ws, "close")
+ assert.equal((await call("PUT", `/users/${id}`, { token: adminToken, body: { password: "Editor-secret-3" } })).status, 200)
+ await closed
+ assert.equal((await call("GET", "/me", { token })).status, 401)
+ token = (await call("POST", "/login", { body: { username: "security-editor", password: "Editor-secret-3" } })).json.token
+ ws = await socket(token); closed = once(ws, "close")
+ await call("PUT", `/users/${id}`, { token: adminToken, body: { role: "observer" } }); await closed
+ assert.equal((await call("GET", "/me", { token })).status, 401)
+ token = (await call("POST", "/login", { body: { username: "security-editor", password: "Editor-secret-3" } })).json.token
+ ws = await socket(token); closed = once(ws, "close")
+ await call("DELETE", `/users/${id}`, { token: adminToken }); await closed
+ assert.equal((await call("GET", "/me", { token })).status, 401)
+ const acc = await call("POST", `/residents/${residentId}/account`, { token: adminToken })
+ const own = await call("POST", "/login", { body: { username: acc.json.username, password: acc.json.password } })
+ const me = own.json.token
+ const photo = await uploadPhoto(me)
+ assert.equal(photo.status, 200)
+ const url = base.replace("/api", "") + photo.json.url
+ assert.equal((await fetch(url)).status, 401)
+ assert.equal((await fetch(url, { headers: { Authorization: `Bearer ${me}` } })).status, 200)
+ // A second resident cannot grant themselves access by attaching a stolen URL.
+ const person = await call("POST", "/residents", { token: adminToken, body: { full_name: "Security outsider" } })
+ const acc2 = await call("POST", `/residents/${person.json.id}/account`, { token: adminToken })
+ const other = (await call("POST", "/login", { body: { username: acc2.json.username, password: acc2.json.password } })).json.token
+ assert.equal((await fetch(url, { headers: { Authorization: `Bearer ${other}` } })).status, 403)
+ assert.equal((await call("PUT", "/me/profile", { token: other, body: { photo: photo.json.url } })).status, 403)
+ const cookie = own.headers.get("set-cookie")?.split(";")[0]
+ assert.ok(cookie)
+ assert.equal((await fetch(url, { headers: { Cookie: cookie } })).status, 200)
+ assert.equal((await uploadPhoto(me, Buffer.from("fake png"))).status, 400)
+ assert.equal((await uploadPhoto(me, Buffer.alloc(5 * 1024 * 1024 + 1))).status, 413)
+ await db.query("UPDATE uploaded_files SET size = 104857600 WHERE name = $1", [photo.json.url.slice(9)])
+ assert.equal((await uploadPhoto(me)).status, 413)
+ await db.query("UPDATE uploaded_files SET size = 1 WHERE name = $1", [photo.json.url.slice(9)])
+ for (let i = 0; i < 11; i++) await call("POST", "/login", { body: { username: "rate-probe", password: "wrong-password" } })
+ const limited = await call("POST", "/login", { body: { username: "rate-probe", password: "wrong-password" } })
+ assert.equal(limited.status, 429)
+ assert.ok(Number(limited.headers.get("retry-after")) > 0)
+ const persisted = await db.query("SELECT 1 FROM auth_rate_limits WHERE attempts > 10")
+ assert.ok(persisted.rows.length)
+ ws = await socket(me); closed = once(ws, "close")
+ await call("POST", `/residents/${residentId}/account`, { token: adminToken }); await closed
+ assert.equal((await fetch(url, { headers: { Cookie: cookie } })).status, 401)
 })
 
 test("резервные коды: защита, перевыпуск, одноразовость и отзыв сессий", async () => {

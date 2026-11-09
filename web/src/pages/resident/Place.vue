@@ -117,10 +117,10 @@ const markers = computed(() => {
 	if (!h) return []
 	const out = []
 	if (h.latitude && h.longitude)
-		out.push({ id: "hotel", lat: h.latitude, lng: h.longitude, color: "#c78aff", shape: "home", title: `${h.name} — ваш дом`, html: `<b>${h.name}</b><br>Ваш дом` })
+		out.push({ id: "hotel", lat: h.latitude, lng: h.longitude, color: "#c78aff", shape: "home", title: `${h.name} — ваш дом`, html: `${h.name} — ваш дом` })
 	for (const p of shownPlaces.value)
 		if (p.latitude && p.longitude)
-			out.push({ id: "place-" + p.id, lat: p.latitude, lng: p.longitude, color: "#4f9cff", title: p.name, html: `<b>${p.name}</b>${p.distance ? `<br>${p.distance}` : ""}` })
+			out.push({ id: "place-" + p.id, lat: p.latitude, lng: p.longitude, color: "#4f9cff", title: p.name, html: `${p.name}${p.distance ? ` — ${p.distance}` : ""}` })
 	return out
 })
 const selectedPlace = computed(() => places.value.find((p) => "place-" + p.id === String(selectedMarkerId.value)) || null)

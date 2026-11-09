@@ -68,7 +68,7 @@ function render() {
 		const size = m.badge != null ? (selected ? 42 : 36) : selected ? 30 : 24
 		const pm = new ymaps.Placemark(
 			[Number(m.lat), Number(m.lng)],
-			{ badge: m.badge, hintContent: m.title || m.label || "", balloonContent: m.html || "" },
+			{ badge: m.badge, hintContent: esc(m.title || m.label || ""), balloonContent: esc(m.html || "") },
 			{
 				iconLayout: ymaps.templateLayoutFactory.createClass(pinHtml(m, selected)),
 				iconShape: { type: "Circle", coordinates: [0, -size / 2], radius: size / 2 },

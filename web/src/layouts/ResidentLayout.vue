@@ -82,7 +82,7 @@ async function changePassword() {
 	if (newPass.value.length < 6) return toast.error("Пароль слишком короткий — минимум 6 символов")
 	busy.value = true
 	try {
-		await post("/me/password", { current: curPass.value, next: newPass.value })
+		auth.setSession(await post("/me/password", { current: curPass.value, next: newPass.value }))
 		auth.markPasswordChanged()
 		curPass.value = newPass.value = ""
 		toast.success("Пароль изменён")

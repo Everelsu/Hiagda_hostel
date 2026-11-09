@@ -186,8 +186,8 @@ function render() {
 			title: markerTitle(marker),
 			zIndexOffset: selected ? 1000 : marker.shape === "home" ? 500 : 0,
 		}).addTo(layer)
-		if (marker.html) leafletMarker.bindPopup(marker.html, { maxWidth: 280 })
-		else if (markerTitle(marker)) leafletMarker.bindTooltip(markerTitle(marker), { direction: "top" })
+		if (marker.html) leafletMarker.bindPopup(escapeHtml(marker.html), { maxWidth: 280 })
+		else if (markerTitle(marker)) leafletMarker.bindTooltip(escapeHtml(markerTitle(marker)), { direction: "top" })
 		leafletMarker.on("click", () => {
 			emit("select", marker.id)
 			if (marker.html) leafletMarker.openPopup()

@@ -1,5 +1,6 @@
 const { WebSocketServer, WebSocket } = require("ws")
 const { verifySession } = require("./auth")
+const db = require("./db")
 
 // Весь персонал, включая ремонтную службу: заявки и снятые с продажи номера её касаются
 // напрямую, без неё ремонтник не получал ни одного живого уведомления.
@@ -26,7 +27,9 @@ function createRealtimeServer(server) {
 			ws.user = user
 			ws.alive = true
 			clients.add(ws)
-			ws.on("close", () => clients.delete(ws))
+			const expiry = setTimeout(() => ws.terminate(), Math.max(1, user.exp * 1000 - Date.now()))
+			expiry.unref()
+			ws.on("close", () => { clearTimeout(expiry); clients.delete(ws) })
 			// Без слушателя 'error' обрыв соединения роняет весь процесс сервера.
 			ws.on("error", () => {
 				clients.delete(ws)
@@ -53,11 +56,19 @@ function createRealtimeServer(server) {
 	heartbeat.unref?.()
 	wss.on("close", () => clearInterval(heartbeat))
 
-	function broadcast(type, payload = {}, canReceive = () => true) {
+	async function broadcast(type, payload = {}, canReceive = () => true) {
 		const message = JSON.stringify({ type, ...payload })
-		for (const client of clients) {
-			if (client.readyState === WebSocket.OPEN && canReceive(client.user)) client.send(message)
-		}
+		// Повторная проверка закрывает и гонку «подключение одновременно со сбросом пароля».
+		const targets = [...clients]
+		if (!targets.length) return
+		try {
+			const users = await db.prepare("SELECT id, auth_version FROM users WHERE id = ANY(?)").all([...new Set(targets.map((c) => c.user.id))])
+			const versions = new Map(users.map((u) => [u.id, u.auth_version]))
+			for (const client of targets) {
+				if (versions.get(client.user.id) !== (client.user.auth_version ?? 0) || client.user.exp * 1000 <= Date.now()) { client.terminate(); continue }
+				if (client.readyState === WebSocket.OPEN && canReceive(client.user)) client.send(message)
+			}
+		} catch (e) { console.error("WebSocket: не удалось проверить доступ:", e.message) }
 	}
 
 	return {
