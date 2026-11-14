@@ -284,7 +284,7 @@ function typed() {
 .k-range__count {
 	font-size: var(--font-size-xs);
 	font-weight: var(--font-weight-bold);
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 	background: var(--color-brand-highlight);
 	border-radius: var(--radius-max);
 	padding: 1px 8px;
@@ -343,7 +343,7 @@ function typed() {
 	margin-left: auto;
 	margin-bottom: 6px;
 	font-size: var(--font-size-xs);
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 .k-range__months {
 	display: grid;
@@ -479,7 +479,7 @@ button.k-range__nav:hover {
 .k-range__chip:hover,
 .k-range__chip.on {
 	border-color: var(--color-brand);
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 .k-range__sum {
 	font-weight: var(--font-weight-bold);

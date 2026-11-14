@@ -177,7 +177,7 @@ function onKey(e) {
 	color: var(--color-contrast);
 }
 .cp__item.on :deep(svg) {
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 .cp__label {
 	font-weight: var(--font-weight-medium);

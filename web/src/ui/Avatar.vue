@@ -23,7 +23,7 @@ const initial = computed(() => (props.name || "?").trim().charAt(0).toUpperCase(
 	place-items: center;
 	border-radius: var(--radius-max);
 	background: var(--color-brand-highlight);
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 	font-weight: var(--font-weight-extrabold);
 	overflow: hidden;
 	flex-shrink: 0;

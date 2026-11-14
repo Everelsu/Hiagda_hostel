@@ -217,7 +217,7 @@ onUnmounted(stopRealtime)
 }
 .nav__link.active {
 	background: var(--color-brand-highlight);
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 	font-weight: var(--font-weight-bold);
 }
 .sidebar__foot {

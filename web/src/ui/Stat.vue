@@ -28,7 +28,7 @@ defineProps({ value: [String, Number], label: String, accent: Boolean })
 	color: var(--color-contrast);
 }
 .k-stat--accent .k-stat__value {
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 .k-stat__label {
 	font-size: var(--font-size-xs);

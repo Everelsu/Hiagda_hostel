@@ -108,7 +108,7 @@ async function remove(a) {
 	line-height: 1.3;
 }
 .ann-pin {
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 	margin-right: 6px;
 }
 .ann-meta {

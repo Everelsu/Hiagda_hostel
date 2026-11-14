@@ -335,7 +335,7 @@ function exportCsv() {
 	font-variant-numeric: tabular-nums;
 }
 .kpi.accent .kpi__v {
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 .kpi__v .in {
 	color: var(--color-blue);
@@ -365,7 +365,7 @@ function exportCsv() {
 	color: var(--color-contrast);
 }
 .ch-title :deep(svg) {
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 .ch-legend {
 	display: flex;
@@ -445,7 +445,7 @@ function exportCsv() {
 	top: -12px;
 	left: 4px;
 	font-size: 0.65rem;
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 	font-weight: var(--font-weight-bold);
 }
 .ch__cursor {

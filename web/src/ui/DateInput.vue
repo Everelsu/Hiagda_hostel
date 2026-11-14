@@ -331,7 +331,7 @@ const label = computed(() => {
 	border-radius: 0 var(--radius-md) var(--radius-md) 0;
 }
 .k-date__btn:hover {
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 
 .k-date__panel {
@@ -507,7 +507,7 @@ const label = computed(() => {
 }
 .k-date__chip--main {
 	border-color: var(--color-brand);
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 .k-date-pop-enter-active,
 .k-date-pop-leave-active {

@@ -26,7 +26,7 @@ const ICON = { success: "check", error: "x", info: "info" }
 	border: 1px solid var(--color-brand);
 	border-radius: var(--radius-sm);
 	background: var(--color-brand-highlight);
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 	font: inherit;
 	font-size: var(--font-size-sm);
 	font-weight: var(--font-weight-bold);

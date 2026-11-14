@@ -52,12 +52,12 @@ const CORE = "M131.3,133c-11.9,13.2-10.9,33.7,2.3,45.6c13.2,12,33.5,11,45.5-2.3c
 				:y2="p.g[3]"
 				gradientTransform="matrix(1 0 0 -1 0 309.2756)"
 			>
-				<stop offset="0" style="stop-color: var(--mark-hi, #dcc6ff)" />
-				<stop offset="1" style="stop-color: var(--mark-lo, #5b2fb8)" />
+				<stop offset="0" style="stop-color: var(--mark-hi, #025ea1)" />
+				<stop offset="1" style="stop-color: var(--mark-lo, #013557)" />
 			</linearGradient>
 			<radialGradient :id="`${id}-core`" cx="0.45" cy="0.4" r="0.7">
-				<stop offset="0" style="stop-color: var(--mark-core-hi, #f3eaff)" />
-				<stop offset="1" style="stop-color: var(--mark-lo, #5b2fb8)" />
+				<stop offset="0" style="stop-color: var(--mark-core-hi, #025ea1)" />
+				<stop offset="1" style="stop-color: var(--mark-lo, #013557)" />
 			</radialGradient>
 		</defs>
 		<g class="bmark__spin">

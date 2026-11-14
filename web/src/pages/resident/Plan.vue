@@ -88,7 +88,7 @@ const VIEW = [
 	gap: 6px;
 	font-size: var(--font-size-sm);
 	font-weight: 700;
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 .swatch {
 	width: 14px;

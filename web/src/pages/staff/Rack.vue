@@ -1123,7 +1123,7 @@ const selStyle = computed(() => {
 .toggle.on {
 	background: var(--color-brand-highlight);
 	border-color: var(--color-brand);
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 .search-wrap {
 	position: relative;
@@ -1146,7 +1146,7 @@ const selStyle = computed(() => {
 	transform: translateY(-50%);
 	font-size: var(--font-size-xs);
 	font-weight: 700;
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 	pointer-events: none;
 }
 .hits.none {
@@ -1280,7 +1280,7 @@ const selStyle = computed(() => {
 }
 .day.today {
 	background: var(--color-brand-highlight);
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 	font-weight: 800;
 }
 .day .dn {
@@ -1289,7 +1289,7 @@ const selStyle = computed(() => {
 	color: var(--color-contrast);
 }
 .day.today .dn {
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 .freerow {
 	top: 58px;
@@ -1425,7 +1425,7 @@ const selStyle = computed(() => {
 	border-color: var(--color-brand);
 }
 .pick-opt :deep(svg) {
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 	flex-shrink: 0;
 }
 .pick-opt b {
@@ -1515,7 +1515,7 @@ const selStyle = computed(() => {
 	color: var(--color-red);
 }
 .drag-tip__bed {
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 	font-weight: var(--font-weight-bold);
 }
 .confirm-catch {

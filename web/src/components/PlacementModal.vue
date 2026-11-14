@@ -268,7 +268,7 @@ async function remove() {
 	background: var(--color-button-bg);
 }
 .sug.add {
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 	font-weight: 700;
 }
 </style>

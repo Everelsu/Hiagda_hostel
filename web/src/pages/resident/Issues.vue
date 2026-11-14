@@ -306,7 +306,7 @@ async function submit() {
 	align-items: center;
 	gap: 4px;
 	font-size: var(--font-size-xs);
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 	font-weight: var(--font-weight-bold);
 }
 .step {
@@ -342,7 +342,7 @@ async function submit() {
 	cursor: pointer;
 }
 .tile :deep(svg) {
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 .tile.on {
 	border-color: var(--color-brand);
@@ -383,7 +383,7 @@ async function submit() {
 	cursor: pointer;
 }
 .shot :deep(svg) {
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 .shot.busy {
 	pointer-events: none;

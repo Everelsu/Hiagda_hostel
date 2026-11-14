@@ -259,7 +259,7 @@ const fmt = (d) =>
 	font-size: 10px;
 	font-weight: 700;
 	text-transform: uppercase;
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 	border: 1px solid var(--color-brand);
 	border-radius: var(--radius-max);
 	padding: 0 6px;
@@ -313,7 +313,7 @@ const fmt = (d) =>
 }
 .composer__clip:hover {
 	background: var(--color-button-bg);
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 .composer__clip.busy {
 	pointer-events: none;
@@ -341,7 +341,7 @@ const fmt = (d) =>
 	display: grid;
 	place-items: center;
 	height: 100%;
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 .composer__att button {
 	position: absolute;

@@ -350,7 +350,7 @@ onBeforeUnmount(() => {
 }
 .noch-map__layers button.on {
 	background: var(--color-brand-highlight);
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 .noch-map__tools .spin svg {
 	animation: noch-spin 0.9s linear infinite;
@@ -370,7 +370,7 @@ onBeforeUnmount(() => {
 	color: var(--color-secondary);
 }
 :root[data-theme="dark"] .noch-map .leaflet-control-attribution a {
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 :root[data-theme="dark"] .noch-map .leaflet-bar a {
 	background: var(--color-raised-bg);

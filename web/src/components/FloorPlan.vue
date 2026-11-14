@@ -387,7 +387,7 @@ function onClick(item) {
 	white-space: nowrap;
 }
 .room-label .here {
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 	font-weight: 800;
 	text-transform: uppercase;
 	letter-spacing: 0.03em;

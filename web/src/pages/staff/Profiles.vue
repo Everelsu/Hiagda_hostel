@@ -716,7 +716,7 @@ const fmt = (d) => dateTime(d, { dateStyle: "medium" })
 	height: 2.6rem;
 	border-radius: var(--radius-md);
 	background: var(--color-brand-highlight);
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 .acc__label {
 	font-size: var(--font-size-xs);

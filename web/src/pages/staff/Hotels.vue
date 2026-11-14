@@ -807,7 +807,7 @@ async function removeImg(m, img) {
 	height: 1.6rem;
 	border-radius: var(--radius-sm);
 	background: var(--color-bg);
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 .ra.more {
 	font-size: 10px;
@@ -852,7 +852,7 @@ async function removeImg(m, img) {
 .pickchip.on {
 	background: var(--color-brand-highlight);
 	border-color: var(--color-brand);
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 .review {
 	padding: var(--gap-sm) var(--gap-md);

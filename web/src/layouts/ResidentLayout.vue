@@ -359,7 +359,7 @@ async function changePassword() {
 		transition: transform 220ms cubic-bezier(0.3, 1.6, 0.5, 1);
 	}
 	.tab.on {
-		color: var(--color-brand);
+		color: var(--color-brand-text);
 	}
 	.tab.on .tab-ico {
 		transform: translateY(-1px) scale(1.08);

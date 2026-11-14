@@ -683,7 +683,7 @@ function openBed(bed) {
 }
 .addchip.on {
 	border-color: var(--color-brand);
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 .addchip.danger {
 	color: var(--color-red);
@@ -842,7 +842,7 @@ function openBed(bed) {
 }
 .addchip:hover {
 	border-color: var(--color-brand);
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 .plan-grid {
 	display: grid;

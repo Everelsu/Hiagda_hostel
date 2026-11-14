@@ -62,7 +62,7 @@ const bar = useIndicator(root, () => [model.value, props.options.map((o) => o.la
 	color: var(--color-contrast);
 }
 .k-tab.on {
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 /* Подчёркивание одно на всех — переезжает к выбранной вкладке */
 .k-tabs {

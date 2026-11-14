@@ -205,7 +205,7 @@ async function submit() {
 	height: 34vw;
 	left: 26vw;
 	bottom: -16vw;
-	background: color-mix(in srgb, #3b6fd8 45%, transparent);
+	background: color-mix(in srgb, var(--color-brand) 45%, transparent);
 	animation-duration: 24s;
 	animation-direction: alternate-reverse;
 }
@@ -378,7 +378,7 @@ async function submit() {
 	transition: color var(--speed-fast);
 }
 .fld__box:focus-within .fld__ic {
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 .fld__box :deep(.k-input) {
 	height: 3.1rem;
@@ -418,7 +418,7 @@ async function submit() {
 	margin-top: 0.4rem;
 	border: none;
 	border-radius: 1rem;
-	background: linear-gradient(135deg, color-mix(in srgb, var(--color-brand) 85%, #fff), var(--color-brand) 45%, color-mix(in srgb, var(--color-brand) 70%, #3b1a80));
+	background: var(--color-brand);
 	color: var(--color-accent-contrast);
 	font: inherit;
 	font-size: 1.05rem;
@@ -427,18 +427,6 @@ async function submit() {
 	overflow: hidden;
 	box-shadow: 0 12px 30px -10px color-mix(in srgb, var(--color-brand) 70%, transparent);
 	transition: transform var(--speed-fast), box-shadow var(--speed-fast), filter var(--speed-fast);
-}
-/* блик пробегает по кнопке при наведении */
-.go::after {
-	content: "";
-	position: absolute;
-	inset: 0;
-	background: linear-gradient(110deg, transparent 30%, rgba(255, 255, 255, 0.35) 50%, transparent 70%);
-	transform: translateX(-120%);
-	transition: transform 700ms ease;
-}
-.go:hover:not(:disabled)::after {
-	transform: translateX(120%);
 }
 .go:hover:not(:disabled) {
 	box-shadow: 0 16px 36px -10px color-mix(in srgb, var(--color-brand) 85%, transparent);
@@ -480,7 +468,7 @@ async function submit() {
 .card__help :deep(svg) {
 	flex-shrink: 0;
 	margin-top: 1px;
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 .drop-enter-active,
 .drop-leave-active {

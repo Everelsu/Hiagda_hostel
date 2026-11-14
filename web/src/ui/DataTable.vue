@@ -241,7 +241,7 @@ const sorted = computed(() => {
 }
 .k-pager__btn.on {
 	background: var(--color-brand-highlight);
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 	font-weight: var(--font-weight-bold);
 }
 .k-pager__btn:disabled {

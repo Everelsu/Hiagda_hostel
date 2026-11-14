@@ -380,7 +380,7 @@ async function turnOnPush() {
 .hero__room {
 	font-size: 1.9rem;
 	font-weight: var(--font-weight-extrabold);
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 	line-height: 1.1;
 }
 .hero__room span {
@@ -415,7 +415,7 @@ async function turnOnPush() {
 	flex-shrink: 0;
 	border-radius: 50%;
 	background: var(--color-brand-highlight);
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 .hero.soon .hero__icon {
 	background: var(--color-blue-bg);
@@ -485,7 +485,7 @@ async function turnOnPush() {
 	flex-shrink: 0;
 	border-radius: var(--radius-md);
 	background: var(--color-brand-highlight);
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 /* Главное действие — крупнее и ярче, на всю ширину */
 .act--main {
@@ -523,7 +523,7 @@ async function turnOnPush() {
 	font-size: var(--font-size-lg);
 }
 .block__head h2 :deep(svg) {
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 .more {
 	display: inline-flex;
@@ -584,7 +584,7 @@ async function turnOnPush() {
 	color: var(--color-contrast);
 }
 .ann__pin {
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 .ann__new {
 	padding: 1px 8px;

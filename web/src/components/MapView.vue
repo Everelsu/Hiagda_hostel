@@ -111,6 +111,6 @@ defineExpose({
 }
 .mapview__prov button.on {
 	background: var(--color-brand-highlight);
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 </style>

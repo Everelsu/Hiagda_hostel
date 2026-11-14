@@ -448,7 +448,7 @@ const short = (d) => (d ? new Date(d + "T00:00:00").toLocaleDateString("ru-RU", 
 	font-size: var(--font-size-lg);
 }
 .sec h2 :deep(svg) {
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 .sec h3 {
 	font-size: var(--font-size-nm);
@@ -503,7 +503,7 @@ const short = (d) => (d ? new Date(d + "T00:00:00").toLocaleDateString("ru-RU", 
 .room-card__no b {
 	font-size: 2rem;
 	line-height: 1.05;
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 	white-space: nowrap;
 }
 .room-card__no span {
@@ -550,7 +550,7 @@ const short = (d) => (d ? new Date(d + "T00:00:00").toLocaleDateString("ru-RU", 
 	transition: border-color var(--speed-fast), transform var(--speed-fast);
 }
 .amen__item :deep(svg:first-child) {
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 .amen__item:hover {
 	border-color: var(--color-orange);
@@ -647,7 +647,7 @@ const short = (d) => (d ? new Date(d + "T00:00:00").toLocaleDateString("ru-RU", 
 	border-color: var(--color-brand);
 }
 .fact :deep(svg) {
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 	flex-shrink: 0;
 }
 .fact b {
@@ -671,7 +671,7 @@ const short = (d) => (d ? new Date(d + "T00:00:00").toLocaleDateString("ru-RU", 
 	font-size: var(--font-size-sm);
 }
 .tag :deep(svg) {
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 .note {
 	padding: var(--gap-md) var(--gap-lg);
@@ -686,7 +686,7 @@ const short = (d) => (d ? new Date(d + "T00:00:00").toLocaleDateString("ru-RU", 
 	margin-bottom: 6px;
 }
 .note__head :deep(svg) {
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 .note__head b {
 	color: var(--color-contrast);
@@ -721,7 +721,7 @@ const short = (d) => (d ? new Date(d + "T00:00:00").toLocaleDateString("ru-RU", 
 }
 .chips button.on {
 	border-color: var(--color-brand);
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 	background: var(--color-brand-highlight);
 }
 .route {
@@ -859,7 +859,7 @@ const short = (d) => (d ? new Date(d + "T00:00:00").toLocaleDateString("ru-RU", 
 	padding: 0;
 	border: none;
 	background: none;
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 	font: inherit;
 	font-size: var(--font-size-sm);
 	font-weight: var(--font-weight-bold);
@@ -892,6 +892,6 @@ const short = (d) => (d ? new Date(d + "T00:00:00").toLocaleDateString("ru-RU", 
 }
 .reply b {
 	font-size: var(--font-size-xs);
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 </style>

@@ -33,8 +33,9 @@ html,
 	--color-contrast: var(--color-text-primary);
 	--color-accent-contrast: #ffffff;
 
-	--color-brand: var(--color-purple);
-	--color-brand-highlight: rgba(142, 50, 243, 0.25);
+	--color-brand: #025ea1;
+	--color-brand-text: var(--color-brand);
+	--color-brand-highlight: rgba(2, 94, 161, 0.1);
 
 	--color-red-bg: rgba(203, 34, 69, 0.1);
 	--color-orange-bg: rgba(224, 131, 37, 0.12);
@@ -43,7 +44,7 @@ html,
 
 	--shadow-floating: hsla(0, 0%, 0%, 0.1) 0px 4px 6px -1px, hsla(0, 0%, 0%, 0.1) 0px 2px 4px -1px;
 	--shadow-card: rgba(50, 50, 100, 0.1) 0px 2px 4px 0px;
-	--brand-gradient-bg: linear-gradient(0deg, rgba(100, 40, 180, 0.175) 0%, rgba(142, 50, 243, 0.125) 100%);
+	--brand-gradient-bg: linear-gradient(0deg, rgba(2, 62, 106, 0.175) 0%, rgba(2, 94, 161, 0.125) 100%);
 }
 
 :root[data-theme="dark"],
@@ -78,10 +79,13 @@ html,
 	--color-base: var(--color-text-default);
 	--color-secondary: var(--color-text-tertiary);
 	--color-contrast: var(--color-text-primary);
-	--color-accent-contrast: #000000;
+	--color-accent-contrast: #ffffff;
 
-	--color-brand: var(--color-purple);
-	--color-brand-highlight: rgba(199, 138, 255, 0.25);
+	--color-brand: #025ea1;
+	/* На тёмном фоне текст остаётся читаемым без осветления корпоративного цвета. */
+	--color-brand-text: var(--color-contrast);
+	--color-brand-highlight: rgba(2, 94, 161, 0.12);
+	--focus-ring: 0 0 0 2px var(--color-bg), 0 0 0 4px var(--color-contrast);
 
 	--color-red-bg: rgba(255, 73, 110, 0.2);
 	--color-orange-bg: rgba(255, 163, 71, 0.15);
@@ -90,7 +94,7 @@ html,
 
 	--shadow-floating: hsla(0, 0%, 0%, 0.1) 0px 4px 6px -1px, rgba(0, 0, 0, 0.06) 0px 2px 4px -1px;
 	--shadow-card: rgba(0, 0, 0, 0.25) 0px 2px 4px 0px;
-	--brand-gradient-bg: linear-gradient(0deg, rgba(35, 14, 55, 0.2) 0%, rgba(110, 45, 160, 0.1) 100%);
+	--brand-gradient-bg: linear-gradient(0deg, rgba(2, 38, 65, 0.2) 0%, rgba(2, 94, 161, 0.1) 100%);
 }
 
 html {

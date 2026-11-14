@@ -15,12 +15,12 @@ body { font-family: "Segoe UI", Roboto, Arial, sans-serif; color: #16161d; paddi
 .grid { display: grid; grid-template-columns: repeat(3, 1fr); border-top: 1px dashed #bbb; border-left: 1px dashed #bbb; }
 .card { border-right: 1px dashed #bbb; border-bottom: 1px dashed #bbb; padding: 3mm 3.5mm 2.5mm; break-inside: avoid; }
 .top { display: flex; align-items: center; gap: 4px; font-size: 6.5pt; color: #888; text-transform: uppercase; letter-spacing: .05em; }
-.top i { width: 6px; height: 6px; border-radius: 50%; background: #9a5cf5; display: inline-block; }
+.top i { width: 6px; height: 6px; border-radius: 50%; background: #025ea1; display: inline-block; }
 .top b { color: #16161d; }
 .name { font-size: 9pt; font-weight: 700; margin: 1.5mm 0 1.5mm; line-height: 1.2; min-height: 2.4em; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .cred { display: grid; grid-template-columns: auto 1fr; gap: 1mm 2mm; align-items: center; margin: 0; }
 .cred dt { font-size: 6.5pt; color: #777; text-transform: uppercase; }
-.cred dd { margin: 0; font-family: "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace; font-size: 10pt; font-weight: 700; letter-spacing: .04em; background: #f3effb; border-radius: 3px; padding: .6mm 2mm; overflow-wrap: anywhere; }
+.cred dd { margin: 0; font-family: "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace; font-size: 10pt; font-weight: 700; letter-spacing: .04em; background: #edf4fa; border-radius: 3px; padding: .6mm 2mm; overflow-wrap: anywhere; }
 .url { margin-top: 1.5mm; font-size: 6.5pt; color: #555; }
 .url b { color: #16161d; }
 `

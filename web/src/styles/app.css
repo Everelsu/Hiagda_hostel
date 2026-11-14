@@ -28,7 +28,7 @@ body {
 	line-height: 1.5;
 }
 a {
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 	text-decoration: none;
 }
 h1,
@@ -73,7 +73,7 @@ h4 {
 }
 /* Рамка фокуса — только при работе с клавиатуры, не при клике мышью */
 :where(a, button, [tabindex]):focus-visible {
-	outline: 2px solid var(--color-brand);
+	outline: 2px solid var(--color-brand-text);
 	outline-offset: 2px;
 	border-radius: var(--radius-sm);
 }
@@ -107,7 +107,6 @@ html {
 	transition: background-color 0.15s, border-color 0.15s, filter 0.15s, transform 0.07s;
 }
 .btn:hover {
-	filter: brightness(1.08);
 	border-color: var(--color-brand);
 }
 .btn:active {
@@ -125,7 +124,7 @@ html {
 .btn-brand {
 	background: var(--color-brand-highlight);
 	border-color: var(--color-brand);
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 .btn-ghost {
 	background: transparent;

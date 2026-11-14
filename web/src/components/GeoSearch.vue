@@ -155,7 +155,7 @@ defineExpose({ reverse })
 	color: var(--color-contrast);
 }
 .geo__list :deep(svg) {
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 	margin-top: 2px;
 	flex-shrink: 0;
 }

@@ -60,7 +60,7 @@ const thumb = useIndicator(root, () => [model.value, props.options.map((o) => o.
 	color: var(--color-contrast);
 }
 .k-seg__btn.on {
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 /* Подсветка выбранного — одна плашка, которая переезжает */
 .k-seg {

@@ -344,7 +344,7 @@ async function remove(item, path, what) {
 	flex-shrink: 0;
 	border-radius: var(--radius-md);
 	background: var(--color-brand-highlight);
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 .swatch {
 	width: 2.2rem;
@@ -452,7 +452,7 @@ async function remove(item, path, what) {
 	cursor: pointer;
 }
 .icon-opt :deep(svg) {
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 .icon-opt.on {
 	border-color: var(--color-brand);

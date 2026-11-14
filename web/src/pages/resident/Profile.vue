@@ -276,7 +276,7 @@ async function changePassword() {
 .totals b {
 	font-size: 1.6rem;
 	line-height: 1.1;
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 .totals span {
 	font-size: var(--font-size-xs);
@@ -333,7 +333,7 @@ async function changePassword() {
 	padding: 2px 10px;
 	border-radius: 999px;
 	background: var(--color-brand-highlight);
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 	font-size: var(--font-size-xs);
 	font-weight: var(--font-weight-bold);
 }

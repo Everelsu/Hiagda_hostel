@@ -405,7 +405,7 @@ async function restore(b) {
 .duo :deep(svg) {
 	vertical-align: -3px;
 	margin-right: 4px;
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 .disk {
 	display: grid;
@@ -457,7 +457,7 @@ async function restore(b) {
 	margin-top: 4px;
 	border: none;
 	background: none;
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 	font: inherit;
 	font-size: var(--font-size-xs);
 	font-weight: var(--font-weight-bold);
@@ -502,7 +502,7 @@ async function restore(b) {
 }
 .banner--busy {
 	background: var(--color-brand-highlight);
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 	font-weight: var(--font-weight-bold);
 }
 .banner__sub {
@@ -535,7 +535,7 @@ async function restore(b) {
 	width: 2rem;
 	height: 2rem;
 	border-width: 3px;
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 @keyframes spin {
 	to {

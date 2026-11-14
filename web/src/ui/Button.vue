@@ -44,7 +44,6 @@ const cls = computed(() => ["k-btn", `k-btn--${props.variant}`, `k-btn--${props.
 	transition: background-color var(--speed-fast), border-color var(--speed-fast), filter var(--speed-fast), transform var(--speed-fast);
 }
 .k-btn:hover {
-	filter: brightness(1.08);
 	border-color: var(--color-brand);
 }
 .k-btn:active {
@@ -81,7 +80,7 @@ const cls = computed(() => ["k-btn", `k-btn--${props.variant}`, `k-btn--${props.
 .k-btn--brand {
 	background: var(--color-brand-highlight);
 	border-color: var(--color-brand);
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 }
 .k-btn--ghost {
 	background: transparent;

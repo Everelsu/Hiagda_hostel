@@ -175,7 +175,7 @@ const toWrite = computed(() => (preview.value ? preview.value.imported + preview
 	height: 3.2rem;
 	border-radius: 50%;
 	background: var(--color-brand-highlight);
-	color: var(--color-brand);
+	color: var(--color-brand-text);
 	margin-bottom: 4px;
 }
 .spin {
