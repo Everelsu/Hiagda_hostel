@@ -114,6 +114,10 @@ function genPassword() {
 }
 
 const app = express()
+const ldap = require("./ldap").configure(process.env)
+if (ldap.users.size && process.env.LDAP_TRUSTED_PROXY) {
+	app.set("trust proxy", process.env.LDAP_TRUSTED_PROXY)
+}
 app.use(cors())
 app.disable("x-powered-by")
 app.use((_req, res, next) => { res.set("X-Content-Type-Options", "nosniff"); next() })
@@ -225,7 +229,21 @@ api.post("/login", authLimit, async (req, res) => {
 	const { username, password } = req.body || {}
 	if (typeof username !== "string" || typeof password !== "string") return res.status(400).json({ error: "Укажите логин и пароль" })
 	const user = await db.prepare("SELECT * FROM users WHERE username = ?").get(username)
-	if (!user || !await comparePassword(password, user.password_hash)) {
+	let verified = false
+	if (ldap.users.has(username)) {
+		if (!req.secure) return res.status(403).json({ error: "Для корпоративного входа нужен HTTPS" })
+		if (user && ["observer", "editor", "maintenance"].includes(user.role)) {
+			try {
+				verified = await ldap.verify(username, password)
+			} catch {
+				console.error("Не удалось выполнить проверку в LDAP")
+				return res.status(503).json({ error: "Корпоративный вход временно недоступен" })
+			}
+		}
+	} else if (user) {
+		verified = await comparePassword(password, user.password_hash)
+	}
+	if (!verified) {
 		return res.status(401).json({ error: "Неверный логин или пароль" })
 	}
 	await clearLogin(username)
