@@ -23,12 +23,29 @@ const hotelId = ref("")
 const stage = ref("")
 const from = ref("")
 const to = ref("")
+const sortBy = ref("date_desc")
 const rows = ref([])
+const collator = new Intl.Collator("ru", { numeric: true, sensitivity: "base" })
+const cmpText = (a, b) => collator.compare(String(a ?? ""), String(b ?? ""))
 
 /* заезды/выезды */
 const day = ref(/^\d{4}-\d{2}-\d{2}$/.test(route.query.date || "") ? route.query.date : today())
 const moves = ref(null)
 const movesLoading = ref(false)
+const moveQ = ref("")
+const moveHotel = ref("")
+const norm = (s) => String(s || "").toLowerCase().replace(/ё/g, "е")
+function filterMoveList(list) {
+	const needle = norm(moveQ.value.trim())
+	return (list || []).filter((r) => {
+		if (moveHotel.value && String(r.hotel_id) !== String(moveHotel.value)) return false
+		if (!needle) return true
+		return [r.resident_name, r.company, r.room_number, r.hotel_name, r.bed_label].filter(Boolean).some((v) => norm(v).includes(needle))
+	})
+}
+const filteredArrivals = computed(() => filterMoveList(moves.value?.arrivals))
+const filteredDepartures = computed(() => filterMoveList(moves.value?.departures))
+const hasMoveFilters = computed(() => !!(moveQ.value.trim() || moveHotel.value))
 
 const STAGES = { expected: "Ожидается", checked_in: "Проживает", checked_out: "Выехал", cancelled: "Отменён" }
 const STAGE_COLOR = {
@@ -100,10 +117,26 @@ const summary = computed(() => {
 	}
 })
 
-// Группируем по месяцу заезда — так история читается, а не сливается
+// Сортировка и группировка: по дате — с разбивкой по месяцам, по ФИО или номеру — сплошной список
+const sortedRows = computed(() => {
+	const list = [...rows.value]
+	switch (sortBy.value) {
+		case "date_asc":
+			return list.sort((a, b) => String(a.date_from).localeCompare(String(b.date_from)) || cmpText(a.hotel_name, b.hotel_name) || cmpText(a.room_number, b.room_number))
+		case "name_asc":
+			return list.sort((a, b) => cmpText(a.resident_name, b.resident_name) || String(b.date_from).localeCompare(String(a.date_from)))
+		case "room_asc":
+			return list.sort((a, b) => cmpText(a.hotel_name, b.hotel_name) || cmpText(a.room_number, b.room_number) || String(b.date_from).localeCompare(String(a.date_from)))
+		default:
+			return list.sort((a, b) => String(b.date_from).localeCompare(String(a.date_from)) || cmpText(a.hotel_name, b.hotel_name) || cmpText(a.room_number, b.room_number))
+	}
+})
 const groups = computed(() => {
+	if (sortBy.value === "name_asc" || sortBy.value === "room_asc") {
+		return sortedRows.value.length ? [{ key: "all", label: sortBy.value === "name_asc" ? "По ФИО" : "По гостинице и номеру", items: sortedRows.value }] : []
+	}
 	const out = []
-	for (const r of rows.value) {
+	for (const r of sortedRows.value) {
 		const d = new Date(r.date_from)
 		const key = `${d.getFullYear()}-${d.getMonth()}`
 		const label = d.toLocaleDateString("ru-RU", { month: "long", year: "numeric" }).replace(" г.", "")
@@ -140,7 +173,7 @@ const isToday = computed(() => day.value === today())
 		<template v-if="tab === 'journal'">
 			<p v-if="attention" role="status">{{ attention === 'overdue' ? 'Просроченные выезды: выселение не отмечено' : 'Просроченные заезды: заселение не отмечено' }}</p>
 			<Card pad="md" class="filters">
-				<Input v-model="q" placeholder="ФИО, номер или организация…" class="f-search" @input="onSearch" />
+				<Input v-model="q" clearable placeholder="ФИО, номер или организация…" class="f-search" @input="onSearch" @clear="loadJournal" />
 				<Select v-model="hotelId" style="width: auto" @change="loadJournal">
 					<option value="">Все дома</option>
 					<option v-for="h in hotels" :key="h.id" :value="h.id">{{ h.name }}</option>
@@ -151,6 +184,12 @@ const isToday = computed(() => day.value === today())
 				</Select>
 				<DateInput v-model="from" clearable placeholder="с даты" :range="[from, to]" style="width: auto" @change="loadJournal" />
 				<DateInput v-model="to" clearable placeholder="по дату" :min="from" :range="[from, to]" style="width: auto" @change="loadJournal" />
+				<Select v-model="sortBy" style="width: auto" title="Сортировка">
+					<option value="date_desc">Сначала новые заезды</option>
+					<option value="date_asc">Сначала старые заезды</option>
+					<option value="name_asc">По ФИО (А → Я)</option>
+					<option value="room_asc">По гостинице и номеру</option>
+				</Select>
 				<Button v-if="hasFilters" variant="ghost" icon="x" @click="resetFilters">Сбросить</Button>
 			</Card>
 
@@ -197,20 +236,25 @@ const isToday = computed(() => day.value === today())
 				<DateInput v-model="day" style="width: auto" />
 				<Button size="sm" icon="chevron-right" @click="shiftDay(1)" />
 				<Button v-if="!isToday" size="sm" @click="day = today()">Сегодня</Button>
-				<span class="grow" />
+				<Input v-model="moveQ" clearable placeholder="Поиск по ФИО, номеру…" class="f-search" />
+				<Select v-model="moveHotel" style="width: auto" title="Гостиница">
+					<option value="">Все дома</option>
+					<option v-for="h in hotels" :key="h.id" :value="h.id">{{ h.name }}</option>
+				</Select>
+				<Button v-if="hasMoveFilters" size="sm" variant="ghost" icon="x" @click="moveQ = ''; moveHotel = ''">Сбросить</Button>
 				<span class="muted daysum">
-					заездов <b class="contrast">{{ moves?.arrivals.length || 0 }}</b> ·
-					выездов <b class="contrast">{{ moves?.departures.length || 0 }}</b>
+					заездов <b class="contrast">{{ filteredArrivals.length }}</b> ·
+					выездов <b class="contrast">{{ filteredDepartures.length }}</b>
 				</span>
 			</Card>
 
 			<Skeleton v-if="movesLoading" variant="card" />
 			<div v-else class="cols">
 				<section>
-					<h3 class="gtitle in"><Icon name="log-out" class="flip" /> Заезды <span class="muted">· {{ moves?.arrivals.length || 0 }}</span></h3>
-					<Card v-if="!moves?.arrivals.length"><EmptyState icon="key" title="Заездов нет" text="В этот день никто не заселяется." /></Card>
+					<h3 class="gtitle in"><Icon name="log-out" class="flip" /> Заезды <span class="muted">· {{ filteredArrivals.length }}</span></h3>
+					<Card v-if="!filteredArrivals.length"><EmptyState icon="key" :title="hasMoveFilters ? 'Ничего не найдено' : 'Заездов нет'" :text="hasMoveFilters ? 'Попробуйте изменить фильтры.' : 'В этот день никто не заселяется.'" /></Card>
 					<div v-else class="rows">
-						<div v-for="r in moves.arrivals" :key="r.id" class="mrow arrive">
+						<div v-for="r in filteredArrivals" :key="r.id" class="mrow arrive">
 							<div class="who">
 								<span class="name">{{ r.resident_name || "—" }}</span>
 								<span class="muted sub">{{ r.company || "—" }}</span>
@@ -225,10 +269,10 @@ const isToday = computed(() => day.value === today())
 				</section>
 
 				<section>
-					<h3 class="gtitle out"><Icon name="log-out" /> Выезды <span class="muted">· {{ moves?.departures.length || 0 }}</span></h3>
-					<Card v-if="!moves?.departures.length"><EmptyState icon="key" title="Выездов нет" text="В этот день никто не выезжает." /></Card>
+					<h3 class="gtitle out"><Icon name="log-out" /> Выезды <span class="muted">· {{ filteredDepartures.length }}</span></h3>
+					<Card v-if="!filteredDepartures.length"><EmptyState icon="key" :title="hasMoveFilters ? 'Ничего не найдено' : 'Выездов нет'" :text="hasMoveFilters ? 'Попробуйте изменить фильтры.' : 'В этот день никто не выезжает.'" /></Card>
 					<div v-else class="rows">
-						<div v-for="r in moves.departures" :key="r.id" class="mrow depart">
+						<div v-for="r in filteredDepartures" :key="r.id" class="mrow depart">
 							<div class="who">
 								<span class="name">{{ r.resident_name || "—" }}</span>
 								<span class="muted sub">{{ r.company || "—" }}</span>

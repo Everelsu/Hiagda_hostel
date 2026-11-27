@@ -4,11 +4,13 @@ import { api, post, put, download } from "@/api/client"
 import { toast } from "@/toast"
 import { dateTime } from "@/utils/date"
 import Icon from "@/components/Icon.vue"
-import { PageHeader, Button, IconButton, DataTable, Chip, Card, Skeleton, confirm } from "@/ui"
+import { PageHeader, Button, IconButton, Input, SegmentedControl, DataTable, Chip, Card, Skeleton, BulkDock, confirm } from "@/ui"
 
 const d = ref(null)
 const creating = ref(false)
 const restoring = ref("")
+const selectedBackups = ref([])
+const bulkBackupBusy = ref(false)
 let poll = null
 
 // Место на диске и версия — отдельно: их запросы не должны задерживать список копий
@@ -104,6 +106,23 @@ onMounted(load)
 onUnmounted(() => clearTimeout(poll))
 
 const items = computed(() => d.value?.items || [])
+const backupQuery = ref("")
+const backupPinFilter = ref("all")
+const backupPinOptions = computed(() => [
+	{ value: "all", label: "Все", count: items.value.length },
+	{ value: "pinned", label: "Закреплённые", count: pinnedCount.value },
+	{ value: "unpinned", label: "Обычные", count: items.value.length - pinnedCount.value },
+])
+const filteredBackups = computed(() => {
+	const q = backupQuery.value.trim().toLowerCase().replace(/ё/g, "е")
+	return items.value.filter((b) => {
+		if (backupPinFilter.value === "pinned" && !b.pinned) return false
+		if (backupPinFilter.value === "unpinned" && b.pinned) return false
+		if (!q) return true
+		const hay = `${b.name || ""} ${b.note || ""} ${b.pin_note || ""} ${when(b.created_at)}`.toLowerCase().replace(/ё/g, "е")
+		return hay.includes(q)
+	})
+})
 const last = computed(() => items.value.find((b) => b.complete))
 const totalSize = computed(() => items.value.reduce((s, b) => s + (b.db_size || 0) + (b.files_size || 0), 0))
 const pinnedCount = computed(() => items.value.filter((b) => b.pinned).length)
@@ -200,6 +219,55 @@ async function restore(b) {
 	} catch (e) {
 		toast.error(e.message)
 		restoring.value = ""
+		load()
+	}
+}
+async function bulkPinBackups(pinned) {
+	const names = [...selectedBackups.value]
+	if (!names.length) return
+	bulkBackupBusy.value = true
+	let ok = 0
+	try {
+		for (const name of names) {
+			await put(`/admin/backups/${name}/pin`, { pinned, note: pinned ? "закреплена вручную" : "" })
+			ok++
+		}
+		selectedBackups.value = []
+		toast.success(pinned ? `Закреплено копий: ${ok}` : `Откреплено копий: ${ok}`)
+	} catch (e) {
+		toast.error(e.message)
+	} finally {
+		bulkBackupBusy.value = false
+		load()
+	}
+}
+async function bulkDeleteBackups() {
+	const chosen = items.value.filter((b) => selectedBackups.value.includes(b.name))
+	const deletable = chosen.filter((b) => !b.pinned)
+	if (!deletable.length) return toast.error("Все выбранные копии закреплены — сначала открепите их")
+	const ok = await confirm({
+		title: `Удалить незакреплённые копии (${deletable.length})?`,
+		message: "Выбранные незакреплённые копии будут удалены с диска без возможности восстановления. Единственную полную копию сервер защитит автоматически.",
+		danger: true,
+		confirmLabel: "Удалить",
+	})
+	if (!ok) return
+	bulkBackupBusy.value = true
+	let deleted = 0
+	let skipped = 0
+	try {
+		for (const b of deletable) {
+			try {
+				await api(`/admin/backups/${b.name}`, { method: "DELETE", body: JSON.stringify({ confirm: b.name }) })
+				deleted++
+			} catch {
+				skipped++
+			}
+		}
+		selectedBackups.value = []
+		toast.success(skipped ? `Удалено: ${deleted}, защищено: ${skipped}` : `Удалено копий: ${deleted}`)
+	} finally {
+		bulkBackupBusy.value = false
 		load()
 	}
 }
@@ -308,7 +376,12 @@ async function restore(b) {
 				</ul>
 			</Card>
 
-			<DataTable :columns="columns" :rows="items" row-key="name" empty-title="Копий пока нет" empty-text="Нажмите «Снять копию сейчас»" empty-icon="database">
+			<div class="row wrap" style="gap: var(--gap-sm); align-items: center">
+				<Input v-model="backupQuery" clearable placeholder="Поиск по имени, дате или заметке…" style="flex: 1; min-width: 14rem" />
+				<SegmentedControl v-model="backupPinFilter" :options="backupPinOptions" />
+			</div>
+
+			<DataTable v-model:selected="selectedBackups" selectable :columns="columns" :rows="filteredBackups" :page-size="25" row-key="name" :empty-title="backupQuery || backupPinFilter !== 'all' ? 'Копий по фильтру не найдено' : 'Копий пока нет'" :empty-text="backupQuery || backupPinFilter !== 'all' ? 'Попробуйте сбросить поиск или фильтр' : 'Нажмите «Снять копию сейчас»'" empty-icon="database">
 				<template #cell-name="{ row }">
 					<div class="when">
 						<b class="contrast">{{ when(row.created_at) }}</b>
@@ -337,6 +410,18 @@ async function restore(b) {
 			</DataTable>
 		</template>
 
+		<BulkDock
+			:count="selectedBackups.length"
+			:total="filteredBackups.length"
+			:all-selected="filteredBackups.length > 0 && selectedBackups.length >= filteredBackups.length"
+			@toggle-all="selectedBackups = selectedBackups.length >= filteredBackups.length ? [] : filteredBackups.map(b => b.name)"
+			@clear="selectedBackups = []"
+		>
+			<Button size="sm" icon="pin" :disabled="bulkBackupBusy" @click="bulkPinBackups(true)">Закрепить</Button>
+			<Button size="sm" :disabled="bulkBackupBusy" @click="bulkPinBackups(false)">Открепить</Button>
+			<Button size="sm" variant="danger" icon="trash" :disabled="bulkBackupBusy" @click="bulkDeleteBackups">Удалить</Button>
+		</BulkDock>
+
 		<Teleport to="body">
 			<div v-if="restoring" class="restore-veil">
 				<div class="restore-veil__box">
@@ -358,7 +443,8 @@ async function restore(b) {
 .kpi {
 	background: var(--color-raised-bg);
 	border: 1px solid var(--color-divider);
-	border-radius: var(--radius-lg);
+	border-radius: var(--radius-xl);
+	box-shadow: var(--shadow-card);
 	padding: var(--gap-md) var(--gap-lg);
 	min-width: 0;
 }

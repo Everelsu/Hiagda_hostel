@@ -3,14 +3,14 @@ import { dateTime, nightsBetween, nightsWord, today } from "@/utils/date"
 import { printCreds } from "@/utils/printCreds"
 import { ref, onMounted, computed, watch } from "vue"
 import { useRoute, useRouter } from "vue-router"
-import { api, post, put, del, download } from "@/api/client"
+import { api, post, put, patch, del, download } from "@/api/client"
 import { toast } from "@/toast"
 import { useAuthStore } from "@/stores/auth"
 import Modal from "@/components/Modal.vue"
 import ImportResidents from "@/components/ImportResidents.vue"
 import {
-	PageHeader, SegmentedControl, FilterBar, Input, Button, IconButton, DataTable, Drawer, Tabs,
-	Field, Textarea, Select, Avatar, Chip, StatusDot, EmptyState, confirm,
+	PageHeader, SegmentedControl, FilterBar, Input, Button, IconButton, DataTable, GridEditor, Drawer, Tabs,
+	Field, Textarea, Select, Avatar, Chip, StatusDot, EmptyState, CopyButton, BulkDock, confirm,
 } from "@/ui"
 import Icon from "@/components/Icon.vue"
 
@@ -52,6 +52,61 @@ let timer
 const fCompany = ref("")
 const fDept = ref("")
 const fStatus = ref("all")
+const resMode = ref("list")
+const RES_MODES = [
+	{ value: "list", label: "Список" },
+	{ value: "grid", label: "Таблица (Excel)" },
+]
+const resGridSaving = ref(false)
+const resGridErrors = ref({})
+const selectedResIds = ref([])
+const bulkResBusy = ref(false)
+async function bulkDeleteResidents() {
+	const ids = [...selectedResIds.value]
+	if (!ids.length) return
+	if (!(await confirm({ title: `Удалить выбранных вахтовиков (${ids.length})?`, message: "Вместе с профилями будут закрыты их доступы в личный кабинет.", danger: true, confirmLabel: "Удалить" }))) return
+	bulkResBusy.value = true
+	try {
+		await patch("/residents/bulk", { deletes: ids })
+		selectedResIds.value = []
+		await loadResidents()
+		toast.success(`Удалено профилей: ${ids.length}`)
+	} catch (e) {
+		toast.error(e.message)
+	} finally {
+		bulkResBusy.value = false
+	}
+}
+const residentGridColumns = [
+	{ key: "full_name", label: "ФИО", width: "230px", minWidth: "180px", type: "text", required: true },
+	{ key: "tab_number", label: "Таб. №", width: "110px", minWidth: "90px", type: "text" },
+	{ key: "company", label: "Организация", width: "170px", minWidth: "140px", type: "text" },
+	{ key: "department", label: "Подразделение", width: "200px", minWidth: "150px", type: "text" },
+	{ key: "position", label: "Должность", width: "180px", minWidth: "140px", type: "text" },
+	{ key: "phone", label: "Телефон", width: "140px", minWidth: "120px", type: "text" },
+	{ key: "note", label: "Примечание", minWidth: "180px", type: "text" },
+]
+function defaultNewResident() {
+	return { full_name: "", tab_number: "", company: fCompany.value || "", department: fDept.value || "", position: "", phone: "", note: "" }
+}
+async function saveResidentsBulk(payload) {
+	resGridSaving.value = true
+	resGridErrors.value = {}
+	try {
+		const res = await patch("/residents/bulk", payload)
+		await loadResidents()
+		const parts = []
+		if (res.updated) parts.push(`изменено: ${res.updated}`)
+		if (res.created) parts.push(`добавлено: ${res.created}`)
+		if (res.deleted) parts.push(`удалено: ${res.deleted}`)
+		toast.success(parts.length ? `Сохранено (${parts.join(", ")})` : "Сохранено")
+	} catch (e) {
+		resGridErrors.value = e.errors || {}
+		toast.error(e.message)
+	} finally {
+		resGridSaving.value = false
+	}
+}
 const showImport = ref(false)
 const norm = (s) => String(s || "").toLowerCase().replace(/ё/g, "е")
 const uniq = (key) => [...new Set(residents.value.map((r) => r[key]).filter(Boolean))].sort((a, b) => a.localeCompare(b, "ru"))
@@ -231,6 +286,17 @@ function printAll() {
 const staff = ref([])
 const loadingS = ref(false)
 const staffDrawer = ref(null)
+const staffQuery = ref("")
+const staffRole = ref("")
+const filteredStaff = computed(() => {
+	const q = staffQuery.value.trim().toLowerCase().replace(/ё/g, "е")
+	return staff.value.filter((u) => {
+		if (staffRole.value && u.role !== staffRole.value) return false
+		if (!q) return true
+		const hay = `${u.full_name || ""} ${u.username || ""}`.toLowerCase().replace(/ё/g, "е")
+		return hay.includes(q)
+	})
+})
 const ROLE_LABEL = { admin: "Администратор", editor: "Редактор", observer: "Просмотр", maintenance: "Ремонтная служба" }
 const ROLE_COLOR = { admin: "var(--color-brand)", editor: "var(--color-blue)", observer: "var(--color-gray)", maintenance: "var(--color-orange)" }
 const staffColumns = [
@@ -238,6 +304,24 @@ const staffColumns = [
 	{ key: "role", label: "Роль", sortable: true },
 	{ key: "created_at", label: "Создан", sortable: true },
 ]
+const ROLE_INFO = {
+	observer: {
+		can: ["Просмотр календаря, номеров, профилей, истории и аналитики", "Выгрузка отчётов в Excel"],
+		cant: ["Не может создавать/менять брони, номера, профили и заявки"],
+	},
+	maintenance: {
+		can: ["Заявки на ремонт и переписка с жильцами", "Постановка и снятие номеров с ремонта в календаре и на плане"],
+		cant: ["Нет доступа к бронированию, профилям вахтовиков, справочникам и настройкам"],
+	},
+	editor: {
+		can: ["Бронирование, заселение/выселение и шахматка", "Гостиницы, номера, планы этажей, профили вахтовиков, справочники и заявки"],
+		cant: ["Не может управлять сотрудниками, резервными копиями и выдавать доступы в кабинет"],
+	},
+	admin: {
+		can: ["Полный доступ ко всем разделам системы", "Управление сотрудниками, выдача доступов вахтовикам, журнал действий и резервные копии"],
+		cant: [],
+	},
+}
 async function loadStaff() {
 	loadingS.value = true
 	try {
@@ -317,7 +401,7 @@ const fmt = (d) => dateTime(d, { dateStyle: "medium" })
 			<div class="filters">
 				<div class="filters__search">
 					<Icon name="search" class="filters__ic" />
-					<Input v-model="q" placeholder="ФИО или табельный №" style="padding-left: 2.2rem" />
+					<Input v-model="q" clearable placeholder="ФИО или табельный №" style="padding-left: 2.2rem" />
 				</div>
 				<Select v-if="companies.length > 1" v-model="fCompany" style="width: auto; max-width: 14rem">
 					<option value="">Все организации</option>
@@ -328,9 +412,24 @@ const fmt = (d) => dateTime(d, { dateStyle: "medium" })
 					<option v-for="d in departments" :key="d" :value="d">{{ d }}</option>
 				</Select>
 				<SegmentedControl v-model="fStatus" :options="statusOptions" />
+				<SegmentedControl v-if="canEdit" v-model="resMode" :options="RES_MODES" />
 				<Button v-if="filtersOn" variant="ghost" size="sm" icon="x" @click="resetFilters">Сбросить</Button>
 			</div>
+			<GridEditor
+				v-if="canEdit && resMode === 'grid'"
+				:columns="residentGridColumns"
+				:rows="filtered"
+				:saving="resGridSaving"
+				:row-errors="resGridErrors"
+				:default-row="defaultNewResident"
+				exportable
+				@save="saveResidentsBulk"
+				@export="download('/export/residents')"
+			/>
 			<DataTable
+				v-else
+				v-model:selected="selectedResIds"
+				:selectable="canEdit"
 				:columns="residentColumns"
 				:rows="filtered"
 				:loading="loadingR"
@@ -346,7 +445,16 @@ const fmt = (d) => dateTime(d, { dateStyle: "medium" })
 						<b class="contrast">{{ row.full_name }}</b>
 					</div>
 				</template>
-				<template #cell-tab_number="{ value }"><span :class="value ? 'mono' : 'muted'">{{ value || "—" }}</span></template>
+				<template #cell-tab_number="{ value }">
+					<span
+						v-if="value"
+						class="mono"
+						style="cursor: copy"
+						title="Нажмите, чтобы скопировать табельный №"
+						@click.stop="copyText(value)"
+					>{{ value }}</span>
+					<span v-else class="muted">—</span>
+				</template>
 				<template #cell-department="{ row }">
 					<div class="cell2">
 						<span :class="row.department ? '' : 'muted'">{{ row.department || "—" }}</span>
@@ -368,11 +476,33 @@ const fmt = (d) => dateTime(d, { dateStyle: "medium" })
 					<IconButton icon="download" label="Отчёт" size="sm" @click="report(row)" />
 				</template>
 			</DataTable>
+
+			<BulkDock
+				v-if="canEdit && resMode === 'list'"
+				:count="selectedResIds.length"
+				:total="filtered.length"
+				:all-selected="filtered.length > 0 && selectedResIds.length >= filtered.length"
+				@toggle-all="selectedResIds = selectedResIds.length >= filtered.length ? [] : filtered.map(r => r.id)"
+				@clear="selectedResIds = []"
+			>
+				<Button size="sm" variant="danger" icon="trash" :disabled="bulkResBusy" @click="bulkDeleteResidents">Удалить</Button>
+			</BulkDock>
 		</template>
 
 		<!-- Персонал -->
 		<template v-else>
-			<DataTable :columns="staffColumns" :rows="staff" :loading="loadingS" @row-click="editStaff" empty-title="Сотрудников нет" empty-icon="user-cog">
+			<div class="row wrap" style="gap: var(--gap-sm); align-items: center">
+				<Input v-model="staffQuery" clearable placeholder="Поиск по ФИО или логину…" style="flex: 1; min-width: 14rem" />
+				<Select v-model="staffRole" style="width: auto" title="Роль">
+					<option value="">Все роли</option>
+					<option value="admin">Администратор</option>
+					<option value="editor">Редактор</option>
+					<option value="maintenance">Ремонтная служба</option>
+					<option value="observer">Просмотр</option>
+				</Select>
+				<Button v-if="staffQuery || staffRole" size="sm" variant="ghost" icon="x" @click="staffQuery = ''; staffRole = ''">Сбросить</Button>
+			</div>
+			<DataTable :columns="staffColumns" :rows="filteredStaff" :loading="loadingS" :page-size="50" @row-click="editStaff" :empty-title="staffQuery || staffRole ? 'Никого не найдено' : 'Сотрудников нет'" empty-icon="user-cog">
 				<template #cell-full_name="{ row }">
 					<div class="row" style="gap: var(--gap-sm)">
 						<Avatar :name="row.full_name || row.username" size="2rem" />
@@ -468,7 +598,7 @@ const fmt = (d) => dateTime(d, { dateStyle: "medium" })
 							<div class="acc__label">Логин для входа</div>
 							<div class="acc__login">{{ profile.account_username }}</div>
 						</div>
-						<IconButton icon="copy" label="Скопировать логин" @click="copyText(profile.account_username)" />
+						<CopyButton :text="profile.account_username" label="Скопировать логин" toast-text="Логин скопирован" />
 					</div>
 					<div class="acc__state" :class="profile.account_must_change ? 'warn' : 'ok'">
 						<Icon :name="profile.account_must_change ? 'clock' : 'check'" />
@@ -522,11 +652,21 @@ const fmt = (d) => dateTime(d, { dateStyle: "medium" })
 			<Field label="ФИО"><Input v-model="staffDrawer.full_name" /></Field>
 			<Field label="Роль">
 				<Select v-model="staffDrawer.role">
-						<option value="observer">Просмотр — только чтение</option>
-						<option value="maintenance">Ремонтная служба — заявки и ремонт номеров</option>
-						<option value="editor">Редактор — номерной фонд и брони</option>
-						<option value="admin">Администратор — полный доступ</option>
-					</Select>
+					<option value="observer">Просмотр — только чтение</option>
+					<option value="maintenance">Ремонтная служба — заявки и ремонт номеров</option>
+					<option value="editor">Редактор — номерной фонд и брони</option>
+					<option value="admin">Администратор — полный доступ</option>
+				</Select>
+				<div v-if="ROLE_INFO[staffDrawer.role]" class="role-card">
+					<div v-for="t in ROLE_INFO[staffDrawer.role].can" :key="t" class="role-card__row ok">
+						<Icon name="check" size="0.9rem" />
+						<span>{{ t }}</span>
+					</div>
+					<div v-for="t in ROLE_INFO[staffDrawer.role].cant" :key="t" class="role-card__row no">
+						<Icon name="x" size="0.9rem" />
+						<span>{{ t }}</span>
+					</div>
+				</div>
 			</Field>
 			<Field :label="staffDrawer.id ? 'Новый пароль (оставьте пустым, чтобы не менять)' : 'Пароль'" hint="Минимум 6 символов"><Input v-model="staffDrawer.password" /></Field>
 			<template #foot>
@@ -560,6 +700,38 @@ const fmt = (d) => dateTime(d, { dateStyle: "medium" })
 	display: grid;
 	grid-template-columns: 1fr 1fr;
 	gap: var(--gap-md);
+}
+.role-card {
+	display: grid;
+	gap: 6px;
+	margin-top: 8px;
+	padding: 10px 12px;
+	border-radius: var(--radius-md);
+	background: var(--color-bg);
+	border: 1px solid var(--color-divider);
+	font-size: var(--font-size-xs);
+	line-height: 1.35;
+}
+.role-card__row {
+	display: flex;
+	align-items: flex-start;
+	gap: 6px;
+}
+.role-card__row.ok {
+	color: var(--color-contrast);
+}
+.role-card__row.ok :deep(svg) {
+	color: var(--color-green);
+	flex-shrink: 0;
+	margin-top: 1px;
+}
+.role-card__row.no {
+	color: var(--color-secondary);
+}
+.role-card__row.no :deep(svg) {
+	color: var(--color-red);
+	flex-shrink: 0;
+	margin-top: 1px;
 }
 .filters {
 	display: flex;

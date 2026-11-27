@@ -1,6 +1,6 @@
 <script setup>
-import { ref, onMounted, computed } from "vue"
-import { api, post, put, del, uploadFile, download } from "@/api/client"
+import { ref, onMounted, computed, watch } from "vue"
+import { api, post, put, patch, del, uploadFile, download } from "@/api/client"
 import { toast } from "@/toast"
 import { useAuthStore } from "@/stores/auth"
 import { amenityIcon } from "@/icons"
@@ -10,23 +10,45 @@ import GeoSearch from "@/components/GeoSearch.vue"
 import Stars from "@/components/Stars.vue"
 import {
 	PageHeader, Tabs, Card, Drawer, Field, Input, Textarea, Select, Button, IconButton,
-	Chip, Avatar, EmptyState, DataTable, MeterBar, confirm,
+	Chip, Avatar, EmptyState, DataTable, GridEditor, SegmentedControl, MeterBar, BulkDock, confirm,
 } from "@/ui"
 import { useRouter } from "vue-router"
 
 const auth = useAuthStore()
 const router = useRouter()
+const collator = new Intl.Collator("ru", { numeric: true, sensitivity: "base" })
+const cmpText = (a, b) => collator.compare(String(a ?? ""), String(b ?? ""))
+const cmpNumNullLast = (a, b) => {
+	if (a == null && b == null) return 0
+	if (a == null) return 1
+	if (b == null) return -1
+	return Number(a) - Number(b)
+}
 const ROOM_COLUMNS = [
-	{ key: "number", label: "Номер", sortable: true },
-	{ key: "hotel_name", label: "Гостиница", sortable: true },
-	{ key: "floor", label: "Этаж", sortable: true },
-	{ key: "capacity", label: "Мест", sortable: true },
+	{ key: "number", label: "Номер", sortable: true, sortBy: (a, b) => cmpText(a.number, b.number) || cmpText(a.hotel_name, b.hotel_name) },
+	{ key: "hotel_name", label: "Гостиница", sortable: true, sortBy: (a, b) => cmpText(a.hotel_name, b.hotel_name) || cmpNumNullLast(a.floor, b.floor) || cmpText(a.number, b.number) },
+	{ key: "floor", label: "Этаж", sortable: true, sortBy: (a, b) => cmpNumNullLast(a.floor, b.floor) || cmpText(a.hotel_name, b.hotel_name) || cmpText(a.number, b.number) },
+	{ key: "capacity", label: "Мест", sortable: true, sortBy: (a, b) => (Number(a.capacity) - Number(b.capacity)) || cmpText(a.hotel_name, b.hotel_name) || cmpText(a.number, b.number) },
 	{ key: "amenity_ids", label: "Удобства" },
 ]
 const canEdit = auth.can("editor")
 const canAdmin = auth.can("admin")
 
-const view = ref("hotels")
+function loadPref(key, fallback) {
+	try {
+		const v = sessionStorage.getItem("noch_hotels_" + key)
+		return v !== null ? v : fallback
+	} catch {
+		return fallback
+	}
+}
+function savePref(key, val) {
+	try {
+		sessionStorage.setItem("noch_hotels_" + key, String(val ?? ""))
+	} catch {}
+}
+
+const view = ref(loadPref("view", "hotels"))
 const viewOptions = [
 	{ value: "hotels", label: "Гостиницы", icon: "building" },
 	{ value: "rooms", label: "Номера", icon: "bed" },
@@ -38,9 +60,124 @@ const amenities = ref([])
 const mapStats = ref([])
 const loading = ref(true)
 
-// Фильтры вкладки «Номера»
+// Фильтры и сортировка вкладки «Гостиницы»
+const hotelQuery = ref("")
+const hotelSort = ref(loadPref("hotelSort", "name_asc"))
+
+// Фильтры и сортировка вкладки «Номера»
 const roomQuery = ref("")
-const roomHotel = ref("")
+const roomHotel = ref(loadPref("roomHotel", ""))
+const roomFloor = ref("")
+const roomCap = ref("")
+const roomMode = ref("list")
+const ROOM_MODES = [
+	{ value: "list", label: "Список" },
+	{ value: "grid", label: "Таблица (Excel)" },
+]
+const roomGridSaving = ref(false)
+const roomGridErrors = ref({})
+const selectedRoomIds = ref([])
+const bulkRoomBusy = ref(false)
+async function bulkDeleteRooms() {
+	const ids = [...selectedRoomIds.value]
+	if (!ids.length) return
+	if (!(await confirm({ title: `Удалить выбранные номера (${ids.length})?`, message: "Номера с активными или будущими бронями защищены и не удалятся.", danger: true, confirmLabel: "Удалить" }))) return
+	bulkRoomBusy.value = true
+	try {
+		await patch("/rooms/bulk", { deletes: ids })
+		selectedRoomIds.value = []
+		await loadAll()
+		toast.success(`Удалено номеров: ${ids.length}`)
+	} catch (e) {
+		toast.error(e.message)
+	} finally {
+		bulkRoomBusy.value = false
+	}
+}
+const roomSortKey = ref(loadPref("roomSortKey", "number"))
+const roomSortDir = ref(Number(loadPref("roomSortDir", "1")) || 1)
+watch(view, (v) => savePref("view", v))
+watch(hotelSort, (v) => savePref("hotelSort", v))
+watch(roomHotel, (v) => savePref("roomHotel", v))
+watch(roomSortKey, (v) => savePref("roomSortKey", v))
+watch(roomSortDir, (v) => savePref("roomSortDir", v))
+
+const norm = (s) => String(s || "").toLowerCase().replace(/ё/g, "е")
+function copyPhone(phone) {
+	navigator.clipboard?.writeText(phone).then(() => toast.success("Телефон скопирован"))
+}
+const roomSort = computed({
+	get: () => `${roomSortKey.value}:${roomSortDir.value}`,
+	set: (v) => {
+		const [k, d] = String(v).split(":")
+		roomSortKey.value = k
+		roomSortDir.value = Number(d) || 1
+	},
+})
+
+const roomGridColumns = computed(() => [
+	{ key: "number", label: "Номер", width: "95px", minWidth: "85px", type: "text", required: true },
+	{
+		key: "hotel_id",
+		label: "Гостиница",
+		width: "185px",
+		minWidth: "150px",
+		type: "select",
+		readonly: (r) => !r._isNew,
+		options: hotels.value.map((h) => ({ value: h.id, label: h.name })),
+	},
+	{ key: "floor", label: "Этаж", width: "80px", minWidth: "70px", type: "number" },
+	{ key: "capacity", label: "Мест", width: "80px", minWidth: "70px", type: "number", min: 1 },
+	{ key: "description", label: "Описание", minWidth: "220px", type: "text" },
+	{
+		key: "amenity_ids",
+		label: "Удобства",
+		width: "210px",
+		minWidth: "170px",
+		type: "multiselect",
+		options: amenities.value.filter((a) => a.scope !== "hotel").map((a) => ({ value: a.id, label: a.name })),
+	},
+])
+
+const sortedVisibleRooms = computed(() => {
+	const col = ROOM_COLUMNS.find((c) => c.key === roomSortKey.value)
+	if (!col?.sortBy) return visibleRooms.value
+	return [...visibleRooms.value].sort((a, b) => col.sortBy(a, b) * roomSortDir.value)
+})
+
+function defaultNewRoom() {
+	return {
+		hotel_id: roomHotel.value ? Number(roomHotel.value) : hotels.value[0]?.id || "",
+		number: "",
+		floor: 1,
+		capacity: 4,
+		description: "",
+		amenity_ids: [],
+	}
+}
+
+async function saveRoomsBulk(payload) {
+	roomGridSaving.value = true
+	roomGridErrors.value = {}
+	try {
+		const res = await patch("/rooms/bulk", payload)
+		await loadAll()
+		const parts = []
+		if (res.updated) parts.push(`изменено: ${res.updated}`)
+		if (res.created) parts.push(`добавлено: ${res.created}`)
+		if (res.deleted) parts.push(`удалено: ${res.deleted}`)
+		toast.success(parts.length ? `Сохранено (${parts.join(", ")})` : "Сохранено")
+	} catch (e) {
+		roomGridErrors.value = e.errors || {}
+		toast.error(e.message)
+	} finally {
+		roomGridSaving.value = false
+	}
+}
+
+function exportRoomsXlsx() {
+	download("/export/rooms" + (roomHotel.value ? "?hotel_id=" + roomHotel.value : ""))
+}
 
 async function loadAll() {
 	;[hotels.value, rooms.value, amenities.value, mapStats.value] = await Promise.all([
@@ -54,12 +191,49 @@ async function loadAll() {
 // Загрузка по домам берётся из того же источника, что и карта
 const statsFor = (id) => mapStats.value.find((m) => m.id === id) || null
 
+const visibleHotels = computed(() => {
+	const q = norm(hotelQuery.value.trim())
+	const list = hotels.value.filter((h) => {
+		if (!q) return true
+		return [h.name, h.settlement, h.address].filter(Boolean).some((v) => norm(v).includes(q))
+	})
+	const s = (h) => statsFor(h.id) || { occupancy: 0, free: 0, rooms: 0, beds: 0 }
+	return [...list].sort((a, b) => {
+		switch (hotelSort.value) {
+			case "name_desc":
+				return cmpText(b.name, a.name)
+			case "occ_desc":
+				return (s(b).occupancy - s(a).occupancy) || cmpText(a.name, b.name)
+			case "occ_asc":
+				return (s(a).occupancy - s(b).occupancy) || cmpText(a.name, b.name)
+			case "free_desc":
+				return (s(b).free - s(a).free) || cmpText(a.name, b.name)
+			case "rooms_desc":
+				return (s(b).rooms - s(a).rooms) || cmpText(a.name, b.name)
+			default:
+				return cmpText(a.name, b.name)
+		}
+	})
+})
+
+const roomFloors = computed(() => [...new Set(rooms.value.map((r) => r.floor).filter((f) => f != null))].sort((a, b) => a - b))
+const roomCaps = computed(() => [...new Set(rooms.value.map((r) => r.capacity).filter((c) => c != null))].sort((a, b) => a - b))
+const roomFiltersOn = computed(() => Boolean(roomQuery.value || roomHotel.value || roomFloor.value !== "" || roomCap.value !== ""))
+function resetRoomFilters() {
+	roomQuery.value = ""
+	roomHotel.value = ""
+	roomFloor.value = ""
+	roomCap.value = ""
+}
+
 const visibleRooms = computed(() => {
-	const q = roomQuery.value.trim().toLowerCase()
+	const q = norm(roomQuery.value.trim())
 	return rooms.value.filter((r) => {
 		if (roomHotel.value && String(r.hotel_id) !== String(roomHotel.value)) return false
+		if (roomFloor.value !== "" && String(r.floor ?? "") !== String(roomFloor.value)) return false
+		if (roomCap.value !== "" && String(r.capacity ?? "") !== String(roomCap.value)) return false
 		if (!q) return true
-		return [r.number, r.description].filter(Boolean).some((v) => String(v).toLowerCase().includes(q))
+		return [r.number, r.description, r.hotel_name].filter(Boolean).some((v) => norm(v).includes(q))
 	})
 })
 const amenityById = computed(() => new Map(amenities.value.map((a) => [a.id, a])))
@@ -336,15 +510,28 @@ async function removeImg(m, img) {
 		<Tabs v-model="view" :options="viewOptions" />
 
 		<!-- Гостиницы -->
-		<div v-if="view === 'hotels'" class="hlist">
-			<article v-for="(h, i) in hotels" :key="h.id" class="hrow k-rise k-lift" :style="{ '--i': i }" @click="canEdit && editHotel(h)">
+		<template v-if="view === 'hotels'">
+			<Card v-if="hotels.length > 1" pad="md" class="rfilters">
+				<Input v-model="hotelQuery" clearable placeholder="Поиск по названию или адресу…" style="flex: 1; min-width: 180px" />
+				<Select v-model="hotelSort" style="width: auto" title="Сортировка">
+					<option value="name_asc">По названию (А → Я)</option>
+					<option value="name_desc">По названию (Я → А)</option>
+					<option value="occ_desc">По загрузке (сначала загруженные)</option>
+					<option value="occ_asc">По загрузке (сначала свободные)</option>
+					<option value="free_desc">По свободным местам</option>
+					<option value="rooms_desc">По количеству номеров</option>
+				</Select>
+				<span class="muted rcount">{{ visibleHotels.length }} из {{ hotels.length }}</span>
+			</Card>
+			<div class="hlist">
+			<article v-for="(h, i) in visibleHotels" :key="h.id" class="hrow k-rise k-lift" :style="{ '--i': i }" @click="canEdit && editHotel(h)">
 				<div class="hrow__main">
 					<Avatar :name="h.name" size="2.6rem" />
 					<div class="grow">
 						<div class="hname">{{ h.name }}</div>
 						<div class="muted hsub">{{ [h.settlement, h.address].filter(Boolean).join(" · ") || "Адрес не указан" }}</div>
 						<div class="hfacts muted">
-							<span v-if="h.phone"><Icon name="phone" size="0.85rem" /> {{ h.phone }}</span>
+							<span v-if="h.phone" class="copyable" title="Нажмите, чтобы скопировать телефон" @click.stop="copyPhone(h.phone)"><Icon name="phone" size="0.85rem" /> {{ h.phone }}</span>
 							<span v-if="h.check_out"><Icon name="clock" size="0.85rem" /> выезд {{ h.check_out }}</span>
 						</div>
 					</div>
@@ -372,25 +559,63 @@ async function removeImg(m, img) {
 					<IconButton v-if="canAdmin" icon="trash" label="Удалить" size="sm" variant="danger" @click="removeHotel(h)" />
 				</div>
 			</article>
-			<Card v-if="!loading && !hotels.length">
-				<EmptyState icon="building" title="Гостиниц пока нет" text="Добавьте первую — затем номера и места в ней.">
-					<Button v-if="canEdit" variant="primary" icon="plus" @click="newHotel">Гостиница</Button>
+			<Card v-if="!loading && !visibleHotels.length">
+				<EmptyState icon="building" :title="hotels.length ? 'Ничего не найдено' : 'Гостиниц пока нет'" :text="hotels.length ? 'Попробуйте изменить поиск.' : 'Добавьте первую — затем номера и места в ней.'">
+					<Button v-if="canEdit && !hotels.length" variant="primary" icon="plus" @click="newHotel">Гостиница</Button>
 				</EmptyState>
 			</Card>
 		</div>
+		</template>
 
 		<!-- Номера -->
 		<template v-else>
 			<Card pad="md" class="rfilters">
-				<Input v-model="roomQuery" placeholder="Поиск по номеру или описанию…" style="flex: 1; min-width: 180px" />
+				<Input v-model="roomQuery" clearable placeholder="Поиск по номеру, описанию или дому…" style="flex: 1; min-width: 180px" />
 				<Select v-model="roomHotel" style="width: auto">
 					<option value="">Все дома</option>
 					<option v-for="h in hotels" :key="h.id" :value="h.id">{{ h.name }}</option>
 				</Select>
+				<Select v-if="roomFloors.length > 1" v-model="roomFloor" style="width: auto" title="Этаж">
+					<option value="">Все этажи</option>
+					<option v-for="f in roomFloors" :key="f" :value="f">{{ f }} этаж</option>
+				</Select>
+				<Select v-if="roomCaps.length > 1" v-model="roomCap" style="width: auto" title="Количество мест">
+					<option value="">Любые места</option>
+					<option v-for="c in roomCaps" :key="c" :value="c">{{ c }} мест</option>
+				</Select>
+				<Button v-if="roomFiltersOn" size="sm" variant="ghost" icon="x" @click="resetRoomFilters">Сбросить</Button>
+				<Select v-model="roomSort" style="width: auto" title="Сортировка">
+					<option value="number:1">По номеру (возрастание)</option>
+					<option value="number:-1">По номеру (убывание)</option>
+					<option value="hotel_name:1">По гостинице и номеру</option>
+					<option value="hotel_name:-1">По гостинице (Я → А)</option>
+					<option value="floor:1">По этажу (возрастание)</option>
+					<option value="floor:-1">По этажу (убывание)</option>
+					<option value="capacity:-1">По местам (больше → меньше)</option>
+					<option value="capacity:1">По местам (меньше → больше)</option>
+				</Select>
+				<SegmentedControl v-if="canEdit" v-model="roomMode" :options="ROOM_MODES" />
 				<span class="muted rcount">{{ visibleRooms.length }} из {{ rooms.length }}</span>
 			</Card>
 
+			<GridEditor
+				v-if="canEdit && roomMode === 'grid'"
+				:columns="roomGridColumns"
+				:rows="sortedVisibleRooms"
+				:saving="roomGridSaving"
+				:row-errors="roomGridErrors"
+				:default-row="defaultNewRoom"
+				exportable
+				@save="saveRoomsBulk"
+				@export="exportRoomsXlsx"
+			/>
+
 			<DataTable
+				v-else
+				v-model:sort-key="roomSortKey"
+				v-model:sort-dir="roomSortDir"
+				v-model:selected="selectedRoomIds"
+				:selectable="canEdit"
 				:columns="ROOM_COLUMNS"
 				:rows="visibleRooms"
 				:loading="loading"
@@ -423,6 +648,17 @@ async function removeImg(m, img) {
 					<IconButton v-if="canEdit" icon="trash" label="Удалить" size="sm" variant="danger" @click="removeRoom(row)" />
 				</template>
 			</DataTable>
+
+			<BulkDock
+				v-if="canEdit && roomMode === 'list'"
+				:count="selectedRoomIds.length"
+				:total="visibleRooms.length"
+				:all-selected="visibleRooms.length > 0 && selectedRoomIds.length >= visibleRooms.length"
+				@toggle-all="selectedRoomIds = selectedRoomIds.length >= visibleRooms.length ? [] : visibleRooms.map(r => r.id)"
+				@clear="selectedRoomIds = []"
+			>
+				<Button size="sm" variant="danger" icon="trash" :disabled="bulkRoomBusy" @click="bulkDeleteRooms">Удалить</Button>
+			</BulkDock>
 		</template>
 
 		<!-- Drawer гостиницы -->
@@ -587,12 +823,17 @@ async function removeImg(m, img) {
 	padding: var(--gap-md) var(--gap-lg);
 	background: var(--color-raised-bg);
 	border: 1px solid var(--color-divider);
-	border-radius: var(--radius-lg);
+	border-radius: var(--radius-xl);
+	box-shadow: var(--shadow-card);
 	cursor: pointer;
-	transition: border-color var(--speed-fast);
+	transition: border-color 150ms ease-out, transform 150ms ease-out, box-shadow 150ms ease-out;
 }
 .hrow:hover {
 	border-color: var(--color-brand);
+	box-shadow: var(--shadow-floating);
+}
+.hrow:active {
+	transform: scale(0.995);
 }
 .hrow__main {
 	display: flex;
@@ -611,6 +852,17 @@ async function removeImg(m, img) {
 	display: inline-flex;
 	align-items: center;
 	gap: 4px;
+}
+.hfacts .copyable {
+	cursor: copy;
+	border-radius: var(--radius-xs);
+	padding: 0 4px;
+	margin: 0 -4px;
+	transition: background var(--speed-fast), color var(--speed-fast);
+}
+.hfacts .copyable:hover {
+	background: var(--color-button-bg);
+	color: var(--color-contrast);
 }
 .hrow__load {
 	display: grid;

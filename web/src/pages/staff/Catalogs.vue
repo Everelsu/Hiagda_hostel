@@ -7,10 +7,10 @@ import { ref, onMounted, computed, nextTick } from "vue"
 import { api, post, put, del } from "@/api/client"
 import { toast } from "@/toast"
 import { useAuthStore } from "@/stores/auth"
-import { amenityIcon } from "@/icons"
+import { amenityIcon, AMENITY_ICONS } from "@/icons"
 import Icon from "@/components/Icon.vue"
 import Modal from "@/components/Modal.vue"
-import { PageHeader, Card, Field, Input, Button, IconButton, Tabs, EmptyState, SegmentedControl, ColorPicker, confirm } from "@/ui"
+import { PageHeader, Card, Field, Input, Button, IconButton, Tabs, EmptyState, SegmentedControl, ColorPicker, Admonition, confirm } from "@/ui"
 
 const auth = useAuthStore()
 const canEdit = auth.can("editor")
@@ -21,19 +21,25 @@ const statuses = ref([])
 const amenities = ref([])
 const loading = ref(true)
 
-const ICON_OPTIONS = [
-	{ value: "wifi", label: "Wi-Fi" },
-	{ value: "tv", label: "Телевизор" },
-	{ value: "shower", label: "Душ / вода" },
-	{ value: "fridge", label: "Холодильник" },
-	{ value: "snow", label: "Кондиционер" },
-	{ value: "utensils", label: "Питание" },
-	{ value: "washer", label: "Стирка" },
-	{ value: "wind", label: "Сушилка" },
-	{ value: "dumbbell", label: "Спорт" },
-	{ value: "sofa", label: "Мебель / отдых" },
-	{ value: "dot", label: "Другое" },
-]
+const iconQuery = ref("")
+const norm = (s) => String(s || "").toLowerCase().replace(/ё/g, "е")
+const filteredIcons = computed(() => {
+	const q = norm(iconQuery.value.trim())
+	if (!q) return AMENITY_ICONS
+	const words = q.split(/\s+/).filter(Boolean)
+	return AMENITY_ICONS.filter((i) => {
+		const hay = norm(`${i.label} ${i.value} ${i.keywords || ""}`)
+		return words.every((w) => hay.includes(w))
+	})
+})
+// При вводе названия нового удобства автоматически подбираем подходящую иконку, если ещё выбрана «Другое»
+function autoPickIcon() {
+	if (!form.value || form.value.kind !== "amenity" || form.value.id || form.value.icon !== "dot") return
+	const q = norm(form.value.name.trim())
+	if (q.length < 3) return
+	const hit = AMENITY_ICONS.find((i) => i.value !== "dot" && norm(`${i.label} ${i.keywords}`).includes(q))
+	if (hit) form.value.icon = hit.value
+}
 const SCOPE = { both: "в номере и в доме", room: "в номере", hotel: "в доме" }
 const SCOPE_OPTIONS = [
 	{ value: "room", label: "В номере" },
@@ -42,13 +48,27 @@ const SCOPE_OPTIONS = [
 ]
 const PRESET_COLORS = ["#5fc8ff", "#1bd96a", "#c78aff", "#ffd166", "#ff8a5c", "#ff496e", "#9fa4b3", "#3a3f47"]
 // Привязка статуса к состоянию брони: при смене состояния лента сама перекрашивается
-const STAGE_NAME = { expected: "Ожидается заезд", checked_in: "Проживает", checked_out: "Выехал" }
+const STAGE_NAME = { expected: "Ожидается заезд", checked_in: "Проживает", checked_out: "Выехал", cancelled: "Отменено" }
 const STAGE_OPTIONS = [
 	{ value: null, title: "Особая метка", text: "Выбирают в брони вручную, например «Командировка»" },
 	{ value: "expected", title: "Ставится сам: Ожидается заезд", text: "Бронь оформлена, человек ещё не приехал" },
 	{ value: "checked_in", title: "Ставится сам: Проживает", text: "После «Заселить»" },
 	{ value: "checked_out", title: "Ставится сам: Выехал", text: "После «Выселить»" },
+	{ value: "cancelled", title: "Ставится сам: Отменено", text: "После отмены брони" },
 ]
+const amenityQuery = ref("")
+const amenityScope = ref("")
+const AMENITY_SCOPE_FILTER = [
+	{ value: "", label: "Все" },
+	{ value: "room", label: "В номере" },
+	{ value: "hotel", label: "В доме" },
+	{ value: "both", label: "И там, и там" },
+]
+const visibleAmenities = computed(() => {
+	const q = norm(amenityQuery.value.trim())
+	return amenities.value.filter((a) => (!amenityScope.value || a.scope === amenityScope.value) && (!q || norm(a.name).includes(q)))
+})
+const fmtNum = (n) => Number(n || 0).toLocaleString("ru-RU")
 const SYSTEM_WHY = {
 	free: "Место свободно — на нём нет брони",
 	repair: "Номер на ремонте — ставится в календаре броней или в плане этажа",
@@ -94,7 +114,10 @@ async function openForm(kind, item = null) {
 			stage: item ? item.stage || null : null,
 			sort: item?.sort ?? statuses.value.length,
 		}
-	if (kind === "amenity") form.value = { kind, id: item?.id, name: item?.name || "", icon: item?.icon || "dot", scope: item?.scope || "room" }
+	if (kind === "amenity") {
+		iconQuery.value = ""
+		form.value = { kind, id: item?.id, name: item?.name || "", icon: item?.icon || "dot", scope: item?.scope || "room" }
+	}
 	await nextTick()
 	nameEl.value?.focus()
 }
@@ -166,18 +189,18 @@ async function remove(item, path, what) {
 
 		<!-- СТАТУСЫ -->
 		<template v-if="tab === 'statuses'">
-			<p class="lead">
+			<Admonition type="info">
 				Статус — это цвет ленты брони в календаре. Привязанный к состоянию ставится сам: оформили бронь —
 				«Ожидается заезд», нажали «Заселить» — лента перекрасилась. Без привязки — особые метки, их выбирают в брони вручную.
-			</p>
+			</Admonition>
 			<h4 class="grp">Статусы брони</h4>
 			<div class="tiles">
 				<button v-for="(s, i) in bookingStatuses" :key="s.id" type="button" class="tile k-rise k-lift" :style="{ '--i': i }" :disabled="!canEdit" @click="openForm('status', s)">
 					<span class="swatch" :style="{ background: s.color }" />
 					<span class="tile__body">
 						<span class="tile__name">{{ s.name }}</span>
-						<span class="tile__sub" :class="{ auto: s.stage }">{{ s.stage ? "ставится сам: " + STAGE_NAME[s.stage] : "особая метка" }}</span>
-						<span class="tile__sub">{{ s.used_count }} броней</span>
+						<span class="tile__sub" :class="{ auto: s.stage }">{{ s.stage ? "ставится сам: " + (STAGE_NAME[s.stage] || s.stage) : "особая метка" }}</span>
+						<span class="tile__sub">{{ fmtNum(s.used_count) }} броней</span>
 					</span>
 					<Icon v-if="canEdit" name="pencil" class="tile__edit" />
 				</button>
@@ -198,17 +221,22 @@ async function remove(item, path, what) {
 
 		<!-- УДОБСТВА -->
 		<template v-else>
-			<p class="lead">Удобства отмечаются в номере и в доме. Вахтовик видит их у себя и нажимает на сломанное, чтобы подать заявку.</p>
+			<Admonition type="info" icon="armchair">Удобства отмечаются в номере и в доме. Вахтовик видит их у себя и нажимает на сломанное, чтобы подать заявку.</Admonition>
+			<div class="row wrap" style="gap: var(--gap-sm); align-items: center">
+				<Input v-model="amenityQuery" clearable placeholder="Поиск…" style="max-width: 18rem" />
+				<SegmentedControl v-model="amenityScope" :options="AMENITY_SCOPE_FILTER" />
+			</div>
 			<div class="tiles">
-				<button v-for="(a, i) in amenities" :key="a.id" type="button" class="tile k-rise k-lift" :style="{ '--i': i }" :disabled="!canEdit" @click="openForm('amenity', a)">
+				<button v-for="(a, i) in visibleAmenities" :key="a.id" type="button" class="tile k-rise k-lift" :style="{ '--i': i }" :disabled="!canEdit" @click="openForm('amenity', a)">
 					<span class="tile__ico"><Icon :name="amenityIcon(a.icon)" /></span>
 					<span class="tile__body">
 						<span class="tile__name">{{ a.name }}</span>
-						<span class="tile__sub">{{ SCOPE[a.scope] || a.scope }} · отмечено {{ a.used_count }}</span>
+						<span class="tile__sub">{{ SCOPE[a.scope] || a.scope }} · отмечено {{ fmtNum(a.used_count) }}</span>
 					</span>
 					<Icon v-if="canEdit" name="pencil" class="tile__edit" />
 				</button>
 			</div>
+			<EmptyState v-if="!loading && !visibleAmenities.length" icon="armchair" title="Удобств не найдено" text="Измените поиск или фильтр" />
 		</template>
 
 		<!-- Окно добавления / правки -->
@@ -219,7 +247,7 @@ async function remove(item, path, what) {
 					:error="formError === 'Введите название' ? formError : ''"
 					:hint="{ class: 'Например: «Двухместный», «Люкс»', status: 'Так статус будет подписан в легенде календаря', amenity: 'Например: «Микроволновка», «Утюг»' }[form.kind]"
 				>
-					<Input ref="nameEl" v-model="form.name" :invalid="formError === 'Введите название'" @input="formError = ''" />
+					<Input ref="nameEl" v-model="form.name" :invalid="formError === 'Введите название'" @input="formError = ''; autoPickIcon()" />
 				</Field>
 
 				<template v-if="form.kind === 'status'">
@@ -246,20 +274,24 @@ async function remove(item, path, what) {
 				</template>
 
 				<template v-if="form.kind === 'amenity'">
-					<Field label="Значок">
+					<Field label="Значок" :hint="`Показано ${filteredIcons.length} из ${AMENITY_ICONS.length}`">
+						<Input v-model="iconQuery" clearable placeholder="Поиск…" style="margin-bottom: 8px" />
 						<div class="icons">
 							<button
-								v-for="i in ICON_OPTIONS"
+								v-for="i in filteredIcons"
 								:key="i.value"
 								type="button"
 								class="icon-opt"
 								:class="{ on: form.icon === i.value }"
-								:title="i.label"
+								:title="`${i.label} (${i.keywords})`"
 								@click="form.icon = i.value"
 							>
 								<Icon :name="amenityIcon(i.value)" size="1.3rem" />
 								<span>{{ i.label }}</span>
 							</button>
+							<div v-if="!filteredIcons.length" class="muted" style="grid-column: 1 / -1; text-align: center; padding: 12px; font-size: var(--font-size-xs)">
+								Ничего не найдено — попробуйте другое слово
+							</div>
 						</div>
 					</Field>
 					<Field label="Где бывает">
@@ -320,12 +352,16 @@ async function remove(item, path, what) {
 	padding: var(--gap-md);
 	background: var(--color-raised-bg);
 	border: 1px solid var(--color-divider);
-	border-radius: var(--radius-md);
+	border-radius: var(--radius-xl);
+	box-shadow: var(--shadow-card);
 	color: var(--color-base);
 	font: inherit;
 	text-align: left;
 	cursor: pointer;
-	transition: border-color var(--speed-fast);
+	transition: border-color 150ms ease-out, transform 150ms ease-out, box-shadow 150ms ease-out;
+}
+.tile:active:not(:disabled) {
+	transform: scale(0.99);
 }
 .tile:hover:not(:disabled) {
 	border-color: var(--color-brand);
@@ -437,6 +473,9 @@ async function remove(item, path, what) {
 	display: grid;
 	grid-template-columns: repeat(auto-fill, minmax(88px, 1fr));
 	gap: 6px;
+	max-height: 230px;
+	overflow-y: auto;
+	padding: 2px;
 }
 .icon-opt {
 	display: grid;

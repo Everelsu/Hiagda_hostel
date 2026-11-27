@@ -5,7 +5,7 @@ import { today, addDays, nightsBetween, nightsWord, dm } from "@/utils/date"
 import { useAuthStore } from "@/stores/auth"
 import PlacementModal from "@/components/PlacementModal.vue"
 import Icon from "@/components/Icon.vue"
-import { FilterBar, Field, Input, Select, Button, Stat, Card, EmptyState, DateRange } from "@/ui"
+import { FilterBar, Field, Input, Select, Button, Stat, Card, EmptyState, DateRange, Admonition } from "@/ui"
 
 const auth = useAuthStore()
 const canEdit = auth.can("editor")
@@ -16,6 +16,38 @@ const to = ref(addDays(today(), 7))
 const result = ref(null)
 const loading = ref(false)
 const placement = ref(null)
+const sortBy = ref("hotel_num")
+const minFree = ref("")
+const fFloor = ref("")
+
+const collator = new Intl.Collator("ru", { numeric: true, sensitivity: "base" })
+const cmpText = (a, b) => collator.compare(String(a ?? ""), String(b ?? ""))
+const cmpNumNullLast = (a, b) => (a == null && b == null ? 0 : a == null ? 1 : b == null ? -1 : Number(a) - Number(b))
+
+const availFloors = computed(() => [...new Set((result.value?.rooms || []).map((r) => r.floor).filter((f) => f != null))].sort((a, b) => a - b))
+
+const sortedRooms = computed(() => {
+	const list = (result.value?.rooms || []).filter((r) => {
+		if (fFloor.value !== "" && String(r.floor ?? "") !== String(fFloor.value)) return false
+		if (minFree.value === "full" && r.free_beds.length < r.capacity) return false
+		if (minFree.value && minFree.value !== "full" && r.free_beds.length < Number(minFree.value)) return false
+		return true
+	})
+	return [...list].sort((a, b) => {
+		switch (sortBy.value) {
+			case "number_asc":
+				return cmpText(a.number, b.number) || cmpText(a.hotel_name, b.hotel_name)
+			case "number_desc":
+				return cmpText(b.number, a.number) || cmpText(a.hotel_name, b.hotel_name)
+			case "free_desc":
+				return (b.free_beds.length - a.free_beds.length) || cmpText(a.hotel_name, b.hotel_name) || cmpText(a.number, b.number)
+			case "floor_asc":
+				return cmpNumNullLast(a.floor, b.floor) || cmpText(a.hotel_name, b.hotel_name) || cmpText(a.number, b.number)
+			default:
+				return cmpText(a.hotel_name, b.hotel_name) || cmpNumNullLast(a.floor, b.floor) || cmpText(a.number, b.number)
+		}
+	})
+})
 
 // Период считаем ночами: с 5-го по 7-е — это две ночи, 7-го место уже свободно.
 const nightsCount = computed(() => Math.max(0, nightsBetween(from.value, to.value)))
@@ -51,14 +83,38 @@ function onSaved() {
 		<FilterBar>
 			<Field label="Заезд — выезд"><DateRange v-model:from="from" v-model:to="to" style="min-width: 17rem" @change="search" /></Field>
 			<Field label="Гостиница"><Select v-model="hotelId" @change="search"><option value="">Все</option><option v-for="h in hotels" :key="h.id" :value="h.id">{{ h.name }}</option></Select></Field>
+			<Field label="Свободно мест">
+				<Select v-model="minFree">
+					<option value="">Любое</option>
+					<option value="2">От 2 мест</option>
+					<option value="3">От 3 мест</option>
+					<option value="4">От 4 мест</option>
+					<option value="full">Полностью свободные</option>
+				</Select>
+			</Field>
+			<Field v-if="availFloors.length > 1" label="Этаж">
+				<Select v-model="fFloor">
+					<option value="">Любой</option>
+					<option v-for="f in availFloors" :key="f" :value="f">{{ f }} этаж</option>
+				</Select>
+			</Field>
+			<Field label="Сортировка">
+				<Select v-model="sortBy">
+					<option value="hotel_num">По гостинице и номеру</option>
+					<option value="number_asc">По номеру (возрастание)</option>
+					<option value="number_desc">По номеру (убывание)</option>
+					<option value="free_desc">По свободным местам</option>
+					<option value="floor_asc">По этажу (возрастание)</option>
+				</Select>
+			</Field>
 			<Button variant="brand" icon="search" @click="search">Найти</Button>
 		</FilterBar>
 
-		<p class="lead">
+		<Admonition type="info" icon="calendar">
 			Показаны места, свободные весь период —
 			<b class="contrast">{{ dm(from) }} → {{ dm(to) }}</b> ({{ nightsCount }} {{ nightsWord(nightsCount) }}).
 			День выезда не занимает ночь: место освобождается утром и в этот же день доступно следующему.
-		</p>
+		</Admonition>
 
 		<div v-if="loading" class="muted">Поиск…</div>
 		<template v-else-if="result">
@@ -68,8 +124,8 @@ function onSaved() {
 				<Stat :value="result.totals.fully_free_rooms" label="Полностью свободных" />
 			</div>
 
-			<Card v-if="!result.rooms.length"><EmptyState icon="bed" title="Свободных мест нет" text="На этот период всё занято" /></Card>
-			<div v-for="room in result.rooms" :key="room.room_id" class="card room">
+			<Card v-if="!sortedRooms.length"><EmptyState icon="bed" title="Свободных мест нет" text="На этот период всё занято" /></Card>
+			<div v-for="room in sortedRooms" :key="room.room_id" class="card room">
 				<div class="spread">
 					<div>
 						<div class="contrast row" style="font-weight: 700; gap: 6px"><Icon name="bed" /> № {{ room.number }} <span class="muted" style="font-weight: 400">· {{ room.hotel_name }}<template v-if="room.floor != null"> · этаж {{ room.floor }}</template></span></div>
