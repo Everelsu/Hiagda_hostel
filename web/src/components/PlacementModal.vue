@@ -4,6 +4,7 @@ import { api, post, put, del } from "@/api/client"
 import { addDays, nightsBetween, nightsWord } from "@/utils/date"
 import { toast } from "@/toast"
 import Modal from "@/components/Modal.vue"
+import ResidentPickerModal from "@/components/ResidentPickerModal.vue"
 import { Field, Input, Select, Textarea, Button, Avatar, Chip, confirm, DateRange } from "@/ui"
 
 const props = defineProps({
@@ -18,9 +19,10 @@ const STAGES = { expected: "Ожидается заезд", checked_in: "Про�
 const STAGE_COLOR = { expected: "var(--color-blue)", checked_in: "var(--color-green)", checked_out: "var(--color-gray)", cancelled: "var(--color-red)" }
 
 const statuses = ref([])
+const allResidents = ref(null)
+const pickerOpen = ref(false)
 const selected = ref(props.existing?.resident_id ? { id: props.existing.resident_id, full_name: props.existing.resident_name } : null)
 const query = ref("")
-const suggestions = ref([])
 const statusId = ref(props.existing?.status_id || null)
 const stage = ref(props.existing?.stage || "expected")
 const dateFrom = ref(props.existing?.date_from || props.date)
@@ -33,6 +35,16 @@ const label = ref("")
 const customLabels = computed(() => statuses.value.filter((s) => !s.stage))
 const busy = ref(false)
 
+const norm = (s) => String(s || "").toLowerCase().replace(/ё/g, "е")
+const suggestions = computed(() => {
+	const q = norm(query.value.trim())
+	if (q.length < 2 || !allResidents.value) return []
+	return allResidents.value
+		.filter((r) => [r.full_name, r.tab_number, r.company, r.department, r.position].filter(Boolean).some((v) => norm(v).includes(q)))
+		.sort((a, b) => Number(!!a.stay_place) - Number(!!b.stay_place))
+		.slice(0, 8)
+})
+
 const nights = computed(() => nightsBetween(dateFrom.value, dateTo.value))
 const nightsLabel = computed(() => (nights.value < 1 ? "выезд должен быть позже заезда" : `${nights.value} ${nightsWord(nights.value)}`))
 
@@ -40,48 +52,43 @@ const nightsLabel = computed(() => (nights.value < 1 ? "выезд должен 
 const stageOptions = computed(() => (props.existing ? ["expected", "checked_in", "checked_out", "cancelled"] : ["expected", "checked_in", "checked_out"]))
 const canCreate = computed(() => {
 	const q = query.value.trim()
-	return q.length >= 2 && !suggestions.value.some((s) => s.full_name.trim().toLowerCase() === q.toLowerCase())
+	return q.length >= 2 && !(allResidents.value || []).some((s) => norm(s.full_name.trim()) === norm(q))
 })
 
 onMounted(async () => {
 	// Только статусы брони: «Свободно» и «Ремонт» — производные состояния, их не назначают человеку
-	statuses.value = (await api("/statuses")).filter((s) => s.kind !== "system")
+	const [st, res] = await Promise.all([api("/statuses"), api("/residents").catch(() => null)])
+	statuses.value = st.filter((s) => s.kind !== "system")
+	if (res) allResidents.value = res
 	// Статус со стадией подбирается сам; выбор оставляем только для своих меток без стадии
 	const own = statuses.value.find((s) => s.id === statusId.value)
 	label.value = own && !own.stage ? own.id : ""
 	// подтянуть детали уже привязанного профиля (табельный, организация, доступ)
-	if (selected.value?.id) {
-		try {
-			const list = await api("/residents?q=" + encodeURIComponent(selected.value.full_name || ""))
-			const full = list.find((r) => r.id === selected.value.id)
-			if (full) selected.value = full
-		} catch {}
+	if (selected.value?.id && allResidents.value) {
+		const full = allResidents.value.find((r) => r.id === selected.value.id)
+		if (full) selected.value = full
 	}
 })
 
-let timer
-function onSearch() {
-	clearTimeout(timer)
-	timer = setTimeout(async () => {
-		const q = query.value.trim()
-		if (q.length < 2) return (suggestions.value = [])
-		suggestions.value = (await api("/residents?q=" + encodeURIComponent(q))).slice(0, 8)
-	}, 220)
-}
 function select(r) {
 	selected.value = r
 	query.value = ""
-	suggestions.value = []
+	pickerOpen.value = false
+}
+function onCreated(r) {
+	if (allResidents.value) allResidents.value = [r, ...allResidents.value]
 }
 function clearSelection() {
 	selected.value = null
 	query.value = ""
-	suggestions.value = []
 }
 async function createAndSelect() {
 	try {
-		const r = await post("/residents", { full_name: query.value.trim() })
-		select({ id: r.id, full_name: query.value.trim() })
+		const full_name = query.value.trim()
+		const r = await post("/residents", { full_name })
+		const created = { id: r.id, full_name }
+		onCreated(created)
+		select(created)
 		toast.success("Профиль создан")
 	} catch (e) {
 		toast.error(e.message)
@@ -127,12 +134,12 @@ async function remove() {
 </script>
 
 <template>
-	<Modal :title="existing ? 'Размещение' : 'Новое размещение'" @close="emit('close')">
+	<Modal :title="existing ? 'Размещение' : 'Новое размещение'" :persistent="pickerOpen" @close="emit('close')">
 		<p class="muted" style="margin: 0">{{ bed.label }}</p>
 
 		<Field label="Профиль вахтовика">
 			<div v-if="selected" class="picked">
-				<Avatar :name="selected.full_name" size="2.2rem" />
+				<Avatar :src="selected.photo" :name="selected.full_name" size="2.2rem" />
 				<div class="grow">
 					<div class="contrast" style="font-weight: 700">{{ selected.full_name }}</div>
 					<div class="muted" style="font-size: var(--font-size-xs)">{{ [selected.tab_number, selected.company].filter(Boolean).join(" · ") || "профиль" }}</div>
@@ -141,15 +148,23 @@ async function remove() {
 				<Button variant="ghost" size="sm" @click="clearSelection">Сменить</Button>
 			</div>
 			<template v-else>
-				<Input v-model="query" placeholder="Поиск по ФИО / табельному №…" @input="onSearch" />
+				<div class="res-bar">
+					<Input v-model="query" clearable placeholder="Поиск по ФИО, таб. №, организации…" class="res-bar__in" />
+					<Button icon="users" title="Открыть полный список вахтовиков с фильтрами" @click="pickerOpen = true">Список</Button>
+				</div>
 				<div v-if="suggestions.length || canCreate" class="suggest">
 					<button v-for="s in suggestions" :key="s.id" type="button" class="sug" @click="select(s)">
-						<span class="contrast">{{ s.full_name }}</span>
-						<span class="muted"><template v-if="s.tab_number"> · {{ s.tab_number }}</template><template v-if="s.company"> · {{ s.company }}</template></span>
+						<span class="sug__main">
+							<span class="contrast">{{ s.full_name }}</span>
+							<span class="muted"><template v-if="s.tab_number"> · {{ s.tab_number }}</template><template v-if="s.company"> · {{ s.company }}</template></span>
+						</span>
+						<span v-if="s.stay_place" class="sug__tag sug__tag--busy">{{ s.stay_place }}</span>
+						<span v-else class="sug__tag sug__tag--free">не живёт</span>
 					</button>
 					<button v-if="canCreate" type="button" class="sug add" @click="createAndSelect">+ Создать профиль «{{ query.trim() }}»</button>
+					<button type="button" class="sug sug--all" @click="pickerOpen = true">Открыть весь список с фильтрами…</button>
 				</div>
-				<p class="muted" style="font-size: var(--font-size-xs); margin: 4px 0 0">Бронь привязывается к профилю. Доступ в кабинет выдаётся отдельно в разделе «Профили».</p>
+				<p class="muted" style="font-size: var(--font-size-xs); margin: 4px 0 0">Начните вводить ФИО / организацию или нажмите «Список», чтобы выбрать из незаселённых.</p>
 			</template>
 		</Field>
 
@@ -186,6 +201,17 @@ async function remove() {
 			<Button variant="primary" :loading="busy" @click="save">Сохранить</Button>
 		</template>
 	</Modal>
+
+	<Teleport to="body">
+		<ResidentPickerModal
+			v-if="pickerOpen"
+			:residents="allResidents"
+			:initial-query="query"
+			@select="select"
+			@created="onCreated"
+			@close="pickerOpen = false"
+		/>
+	</Teleport>
 </template>
 
 <style scoped>
@@ -246,29 +272,71 @@ async function remove() {
 	border: 1px solid var(--color-divider);
 	border-radius: var(--radius-md);
 }
+.res-bar {
+	display: flex;
+	align-items: center;
+	gap: var(--gap-xs);
+}
+.res-bar__in {
+	flex: 1;
+	min-width: 0;
+}
 .suggest {
 	margin-top: 4px;
 	border: 1px solid var(--color-divider);
 	border-radius: var(--radius-md);
 	background: var(--color-bg);
-	max-height: 220px;
+	max-height: 240px;
 	overflow: auto;
 }
 .sug {
-	display: block;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--gap-sm);
 	width: 100%;
 	text-align: left;
 	padding: var(--gap-sm) var(--gap-md);
 	background: transparent;
 	border: none;
 	font: inherit;
+	font-size: var(--font-size-sm);
 	cursor: pointer;
+}
+.sug__main {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.sug__tag {
+	flex-shrink: 0;
+	font-size: 11px;
+	font-weight: 700;
+	padding: 2px 7px;
+	border-radius: var(--radius-sm);
+	white-space: nowrap;
+}
+.sug__tag--free {
+	background: color-mix(in srgb, var(--color-green) 14%, transparent);
+	color: var(--color-green);
+}
+.sug__tag--busy {
+	background: color-mix(in srgb, var(--color-orange) 15%, transparent);
+	color: var(--color-orange);
 }
 .sug:hover {
 	background: var(--color-button-bg);
 }
 .sug.add {
 	color: var(--color-brand-text);
+	font-weight: 700;
+}
+.sug--all {
+	justify-content: center;
+	border-top: 1px solid var(--color-divider);
+	color: var(--color-brand-text);
+	font-size: var(--font-size-xs);
 	font-weight: 700;
 }
 </style>

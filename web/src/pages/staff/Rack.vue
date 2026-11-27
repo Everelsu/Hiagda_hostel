@@ -39,7 +39,20 @@ const hotels = ref([])
 const statuses = ref([])
 const hotelId = ref(null)
 const from = ref(route.query.from || ymd(new Date()))
-const span = ref(Number(route.query.span) || 30)
+const savedSpan = (() => {
+	try {
+		const n = Number(localStorage.getItem("rack_span"))
+		return [7, 14, 30, 60].includes(n) ? n : 30
+	} catch {
+		return 30
+	}
+})()
+const span = ref(Number(route.query.span) || savedSpan)
+watch(span, (v) => {
+	try {
+		localStorage.setItem("rack_span", String(v))
+	} catch {}
+})
 const search = ref("")
 const searchEl = ref(null)
 const showHelp = ref(false)
