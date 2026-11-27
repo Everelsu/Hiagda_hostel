@@ -17,7 +17,7 @@ import { useAuthStore } from "@/stores/auth"
 import PlacementModal from "@/components/PlacementModal.vue"
 import Icon from "@/components/Icon.vue"
 import Modal from "@/components/Modal.vue"
-import { Select, Input, Button, IconButton, SegmentedControl, StatusDot, confirm, DateInput } from "@/ui"
+import { Select, Input, Button, IconButton, SegmentedControl, StatusDot, Avatar, Chip, confirm, DateInput } from "@/ui"
 
 // Ширина дня подстраивается под экран (чтобы 7–30 дней не оставляли пустоту справа),
 // высота строки — плотность: «компактно» помещает вдвое больше мест на экран.
@@ -84,7 +84,10 @@ function dayDiff(a, b) {
 	return Math.round((parse(b) - parse(a)) / 86400000)
 }
 
-const days = computed(() => Array.from({ length: span.value }, (_, i) => addDays(from.value, i)))
+const PAD = 45
+const tapeFrom = ref(addDays(from.value, -PAD))
+const tapeLen = ref(span.value + PAD * 2)
+const days = computed(() => Array.from({ length: tapeLen.value }, (_, i) => addDays(tapeFrom.value, i)))
 const dayInfo = computed(() =>
 	days.value.map((d) => {
 		const dt = parse(d)
@@ -113,19 +116,19 @@ const repairName = computed(() => systemStatus("repair")?.name || "Ремонт"
 const floorFilter = ref("")
 const onlyFree = ref(false)
 const floorOptions = computed(() => [...new Set(data.value.rooms.map((r) => r.floor ?? 1))].sort((a, b) => a - b))
-// Сколько ночей периода занято у каждого места (брони + ремонт номера)
+// Сколько ночей видимого периода [from, from+span) занято у каждого места (брони + ремонт номера)
 const busyNights = computed(() => {
 	const m = new Map()
-	const last = days.value[days.value.length - 1]
+	const visEnd = addDays(from.value, span.value)
 	const add = (bedId, a, b) => m.set(bedId, (m.get(bedId) || 0) + Math.max(0, dayDiff(a, b)))
 	for (const p of data.value.placements) {
 		if (p.stage === "cancelled") continue
-		add(p.bed_id, p.date_from > from.value ? p.date_from : from.value, p.date_to < addDays(last, 1) ? p.date_to : addDays(last, 1))
+		add(p.bed_id, p.date_from > from.value ? p.date_from : from.value, p.date_to < visEnd ? p.date_to : visEnd)
 	}
 	for (const b of data.value.blocks) {
 		const room = data.value.rooms.find((r) => r.id === b.room_id)
 		const end = addDays(b.date_to, 1)
-		for (const bed of room?.beds || []) add(bed.id, b.date_from > from.value ? b.date_from : from.value, end < addDays(last, 1) ? end : addDays(last, 1))
+		for (const bed of room?.beds || []) add(bed.id, b.date_from > from.value ? b.date_from : from.value, end < visEnd ? end : visEnd)
 	}
 	return m
 })
@@ -163,7 +166,8 @@ const matchesSearch = (p) => {
 
 /* ---------- раскладка ---------- */
 const layout = computed(() => {
-	const s = span.value
+	const s = tapeLen.value
+	const baseFrom = tapeFrom.value
 	const bedRowMap = bedRow.value
 	const validBeds = new Set(flatBeds.value.map((f) => f.bed.id))
 	const roomFirstRow = new Map()
@@ -182,8 +186,9 @@ const layout = computed(() => {
 	}
 
 	function pushRibbon(p, bedId, dFrom, dTo, isGhost = false) {
-		const startOff = dayDiff(from.value, dFrom)
-		const endOff = dayDiff(from.value, dTo)
+		const startOff = dayDiff(baseFrom, dFrom)
+		const endOff = dayDiff(baseFrom, dTo)
+		if (endOff <= 0 || startOff >= s) return
 		const leftPx = startOff >= 0 ? (startOff + 0.5) * colW.value : 0
 		const rightPx = endOff <= s - 1 ? (endOff + 0.5) * colW.value : s * colW.value
 		ribbons.push({
@@ -219,8 +224,8 @@ const layout = computed(() => {
 	for (const b of data.value.blocks) {
 		const fr = roomFirstRow.get(b.room_id)
 		if (!fr) continue
-		const c0 = Math.max(0, dayDiff(from.value, b.date_from))
-		const c1 = Math.min(s - 1, dayDiff(from.value, b.date_to))
+		const c0 = Math.max(0, dayDiff(baseFrom, b.date_from))
+		const c1 = Math.min(s - 1, dayDiff(baseFrom, b.date_to))
 		if (c1 < c0) continue
 		bands.push({ id: b.id, top: fr.top * rowH.value, height: fr.height * rowH.value, leftPx: c0 * colW.value, width: (c1 - c0 + 1) * colW.value, reason: b.reason })
 		for (const f of flatBeds.value) {
@@ -241,7 +246,7 @@ const layout = computed(() => {
 		return totalBeds ? free : 0
 	})
 
-	const todayOff = dayDiff(from.value, todayStr)
+	const todayOff = dayDiff(baseFrom, todayStr)
 	return {
 		ribbons,
 		bands,
@@ -286,38 +291,140 @@ watch(
 	},
 	{ immediate: true },
 )
-function fit() {
+function fit(anchorDate) {
 	const el = scrollEl.value
 	if (!el) return
-	colW.value = Math.max(24, Math.min(72, Math.floor((el.clientWidth - LEFT - 2) / span.value)))
+	const anchor = anchorDate || from.value
+	const nextW = Math.max(24, Math.min(84, Math.floor((el.clientWidth - LEFT - 2) / span.value)))
+	if (nextW === colW.value) return
+	colW.value = nextW
+	nextTick(() => {
+		if (!scrollEl.value) return
+		const off = dayDiff(tapeFrom.value, anchor)
+		if (off >= 0) scrollEl.value.scrollLeft = off * colW.value
+	})
 }
-watch(span, () => nextTick(fit))
 let resizeObs = null
 const hoverRow = ref(-1)
 
-/* ---------- данные ---------- */
-async function load() {
-	if (!hotelId.value) return
-	loading.value = true
+/* ---------- данные и бесконечная лента ---------- */
+const loadedRange = ref({ hotelId: null, from: "", to: "" })
+let loadSeq = 0
+let extending = false
+let urlTimer = 0
+let ignoreScrollUntil = 0
+
+function tapeEnd() {
+	return addDays(tapeFrom.value, tapeLen.value - 1)
+}
+
+async function fetchRange(fFrom, fTo, { silent = false } = {}) {
+	if (!hotelId.value) return null
+	const seq = ++loadSeq
+	if (!silent) loading.value = true
 	try {
-		data.value = await api(`/rack?hotel_id=${hotelId.value}&from=${from.value}&to=${days.value[days.value.length - 1]}`)
+		const res = await api(`/rack?hotel_id=${hotelId.value}&from=${fFrom}&to=${fTo}`)
+		if (seq !== loadSeq) return null
+		data.value = res
+		loadedRange.value = { hotelId: hotelId.value, from: fFrom, to: fTo }
+		return res
 	} finally {
-		loading.value = false
+		if (!silent && seq === loadSeq) loading.value = false
 	}
+}
+
+function ensureDataForTape() {
+	const lr = loadedRange.value
+	const tFrom = tapeFrom.value
+	const tTo = tapeEnd()
+	if (lr.hotelId === hotelId.value && lr.from && lr.to && tFrom >= lr.from && tTo <= lr.to) return
+	fetchRange(addDays(tFrom, -14), addDays(tTo, 14), { silent: true }).catch(() => {})
+}
+
+async function load(opts = {}) {
+	if (!hotelId.value) return
+	const targetFrom = opts.from ?? from.value
+	const targetSpan = opts.span ?? span.value
+	const recenter = !!opts.recenter || loadedRange.value.hotelId !== hotelId.value
+
+	if (recenter) {
+		const newTapeFrom = addDays(targetFrom, -PAD)
+		const newTapeLen = targetSpan + PAD * 2
+		const fFrom = addDays(newTapeFrom, -14)
+		const fTo = addDays(newTapeFrom, newTapeLen + 14)
+		const res = await fetchRange(fFrom, fTo)
+		if (!res) return
+		from.value = targetFrom
+		span.value = targetSpan
+		tapeFrom.value = newTapeFrom
+		tapeLen.value = newTapeLen
+		await nextTick()
+		fit(targetFrom)
+		if (scrollEl.value) {
+			ignoreScrollUntil = Date.now() + 80
+			scrollEl.value.scrollLeft = dayDiff(tapeFrom.value, targetFrom) * colW.value
+		}
+		syncUrl()
+		return
+	}
+
+	// Обычное обновление данных (после сохранения/переноса/realtime) — без сброса скролла
+	await fetchRange(addDays(tapeFrom.value, -14), addDays(tapeEnd(), 14))
 	syncUrl()
 }
 function syncUrl() {
 	router.replace({ query: { ...route.query, hotel_id: hotelId.value, from: from.value, span: span.value } }).catch(() => {})
 }
 
+function onRackScroll() {
+	const el = scrollEl.value
+	if (!el || extending) return
+	if (Date.now() < ignoreScrollUntil) return
+
+	// Обновляем дату в тулбаре по текущему левому краю скролла
+	const visCol = Math.max(0, Math.round(el.scrollLeft / colW.value))
+	const visDate = addDays(tapeFrom.value, visCol)
+	if (visDate !== from.value) {
+		from.value = visDate
+		clearTimeout(urlTimer)
+		urlTimer = setTimeout(syncUrl, 350)
+	}
+
+	const EXT = 30
+	const edgePx = 18 * colW.value
+	if (el.scrollLeft < edgePx) {
+		extending = true
+		const prevLeft = el.scrollLeft
+		tapeFrom.value = addDays(tapeFrom.value, -EXT)
+		tapeLen.value += EXT
+		if (sel.active) {
+			sel.a += EXT
+			sel.b += EXT
+		}
+		if (drag.id) drag.startCol += EXT
+		nextTick(() => {
+			el.scrollLeft = prevLeft + EXT * colW.value
+			extending = false
+			ensureDataForTape()
+		})
+	} else if (el.scrollWidth - el.clientWidth - el.scrollLeft < edgePx) {
+		extending = true
+		tapeLen.value += EXT
+		nextTick(() => {
+			extending = false
+			ensureDataForTape()
+		})
+	}
+}
+
 onMounted(async () => {
 	;[hotels.value, statuses.value] = await Promise.all([api("/hotels"), api("/statuses")])
 	hotelId.value = Number(route.query.hotel_id) || hotels.value[0]?.id
-	await load()
+	await load({ recenter: true })
 	window.addEventListener("pointermove", onMove)
 	window.addEventListener("pointerup", onUp)
 	window.addEventListener("keydown", onKey)
-	resizeObs = new ResizeObserver(fit)
+	resizeObs = new ResizeObserver(() => fit())
 	if (scrollEl.value) resizeObs.observe(scrollEl.value)
 	fit()
 })
@@ -331,17 +438,59 @@ onUnmounted(() => {
 	window.removeEventListener("pointermove", onMove)
 	window.removeEventListener("pointerup", onUp)
 	window.removeEventListener("keydown", onKey)
+	clearTimeout(urlTimer)
+	stopAutoScroll()
 	resizeObs?.disconnect()
 	stopRealtime()
 })
 
 function shiftFrom(delta) {
-	from.value = addDays(from.value, delta)
-	load()
+	const el = scrollEl.value
+	if (!el) return
+	el.scrollTo({ left: Math.max(0, el.scrollLeft + delta * colW.value), behavior: "smooth" })
+}
+function jumpToDate(target) {
+	const el = scrollEl.value
+	const off = dayDiff(tapeFrom.value, target)
+	if (el && off >= 7 && off <= tapeLen.value - span.value - 7) {
+		el.scrollTo({ left: off * colW.value, behavior: "smooth" })
+		return
+	}
+	load({ from: target, recenter: true })
 }
 function goToday() {
-	from.value = todayStr
-	load()
+	jumpToDate(todayStr)
+}
+function onDatePick(v) {
+	if (!v) return
+	jumpToDate(v)
+}
+function setSpan(v) {
+	if (v === span.value) return
+	const anchor = from.value
+	span.value = v
+	if (tapeLen.value < v + PAD * 2) tapeLen.value = v + PAD * 2
+	nextTick(() => {
+		fit(anchor)
+		ensureDataForTape()
+		syncUrl()
+	})
+}
+function onRackWheel(e) {
+	const el = scrollEl.value
+	if (!el) return
+	// Во время протяжки дат (select / resize) колёсико крутит календарь по горизонтали,
+	// а не уносит выбранную строку вверх/вниз за экран
+	if (mode.value === "select" || mode.value === "resize-l" || mode.value === "resize-r") {
+		e.preventDefault()
+		el.scrollLeft += e.deltaY || e.deltaX
+		applyDragAt(lastPtr.x, lastPtr.y)
+		return
+	}
+	if (e.shiftKey && el.scrollWidth > el.clientWidth) {
+		e.preventDefault()
+		el.scrollLeft += e.deltaY
+	}
 }
 function fullDate(d) {
 	const dt = parse(d)
@@ -367,10 +516,15 @@ const selectedId = ref(null)
 const pick = reactive({ show: false, f: null, from: "", to: "" })
 const repairForm = reactive({ show: false, reason: "" })
 
-// Выделение — это ночи: с pick.from по pick.to включительно, значит выезд на день позже.
-const pickNights = computed(() => (pick.from && pick.to ? dayDiff(pick.from, pick.to) + 1 : 0))
-const pickStayText = computed(() => `Заезд ${dm(pick.from)}, выезд ${dm(addDays(pick.to, 1))} — ${pickNights.value} ${nightsWord(pickNights.value)}`)
-const pickRepairText = computed(() => `Ремонт с ${dm(pick.from)} по ${dm(pick.to)} включительно — ${pickNights.value} ${nightsWord(pickNights.value)}`)
+// Протяжка с 10 по 17 — это заезд 10, выезд 17 (7 ночей); одиночный клик по дню — 1 ночь (до следующего дня).
+const pickBookingTo = computed(() => {
+	if (!pick.from) return ""
+	return pick.to && pick.to > pick.from ? pick.to : addDays(pick.from, 1)
+})
+const pickNights = computed(() => (pick.from && pickBookingTo.value ? dayDiff(pick.from, pickBookingTo.value) : 0))
+const pickRepairDays = computed(() => (pick.from && pick.to ? dayDiff(pick.from, pick.to) + 1 : 0))
+const pickStayText = computed(() => `Заезд ${dm(pick.from)}, выезд ${dm(pickBookingTo.value)} — ${pickNights.value} ${nightsWord(pickNights.value)}`)
+const pickRepairText = computed(() => `Ремонт с ${dm(pick.from)} по ${dm(pick.to)} включительно — ${pickRepairDays.value} ${nightsWord(pickRepairDays.value)}`)
 // Подпись к брони: заезд, выезд и сколько ночей между ними
 function stayText(p) {
 	const n = dayDiff(p.date_from, p.date_to)
@@ -383,7 +537,7 @@ function pickBooking() {
 		bed: { id: pick.f.bed.id, label: `Номер № ${pick.f.room.number} · ${pick.f.bed.label}` },
 		existing: null,
 		date: pick.from,
-		dateTo: addDays(pick.to, 1),
+		dateTo: pickBookingTo.value,
 	}
 }
 function pickRepair() {
@@ -415,17 +569,24 @@ async function removeBlockAt(bandId) {
 	}
 }
 
-function locate(clientX, clientY) {
+function locate(clientX, clientY, clamp = false) {
 	const el = scrollEl.value
 	if (!el) return null
 	const rect = el.getBoundingClientRect()
-	const x = clientX - rect.left + el.scrollLeft
-	const y = clientY - rect.top + el.scrollTop
-	if (x < LEFT || y < HEAD) return { region: "frozen" }
-	const col = Math.floor((x - LEFT) / colW.value)
-	const row = Math.floor((y - HEAD) / rowH.value)
+	let cx = clientX
+	let cy = clientY
+	if (clamp) {
+		cx = Math.max(rect.left + LEFT + 2, Math.min(rect.right - 2, cx))
+		cy = Math.max(rect.top + HEAD + 2, Math.min(rect.bottom - 2, cy))
+	}
+	const x = cx - rect.left + el.scrollLeft
+	const y = cy - rect.top + el.scrollTop
+	if (!clamp && (x < LEFT || y < HEAD)) return { region: "frozen" }
+	const col = Math.max(0, Math.min(tapeLen.value - 1, Math.floor((x - LEFT) / colW.value)))
+	const row = Math.max(0, Math.min(flatBeds.value.length - 1, Math.floor((y - HEAD) / rowH.value)))
 	const f = flatBeds.value[row]
-	if (col < 0 || col >= span.value || !f) return { region: "outside" }
+	if (!clamp && (Math.floor((x - LEFT) / colW.value) < 0 || Math.floor((x - LEFT) / colW.value) >= tapeLen.value || !f)) return { region: "outside" }
+	if (!f) return { region: "outside" }
 	return {
 		region: "grid",
 		col,
@@ -439,16 +600,61 @@ function locate(clientX, clientY) {
 
 // Где именно на ленте курсор: край (resize) или середина (move)
 function ribbonZone(p, gx) {
-	const l = (dayDiff(from.value, p.date_from) + 0.5) * colW.value
-	const r = (dayDiff(from.value, p.date_to) + 0.5) * colW.value
+	const l = (dayDiff(tapeFrom.value, p.date_from) + 0.5) * colW.value
+	const r = (dayDiff(tapeFrom.value, p.date_to) + 0.5) * colW.value
 	if (gx - l <= EDGE) return "resize-l"
 	if (r - gx <= EDGE) return "resize-r"
 	return "move"
 }
 
+const lastPtr = reactive({ x: 0, y: 0 })
+let autoScrollRaf = 0
+
+function startAutoScroll() {
+	if (autoScrollRaf) return
+	const tick = () => {
+		const m = mode.value
+		const el = scrollEl.value
+		if (!el || (m !== "select" && m !== "move" && m !== "resize-l" && m !== "resize-r")) {
+			autoScrollRaf = 0
+			return
+		}
+		const rect = el.getBoundingClientRect()
+		const EDGE_Z = 48
+		const leftEdge = rect.left + LEFT + EDGE_Z
+		const rightEdge = rect.right - EDGE_Z
+		const topEdge = rect.top + HEAD + EDGE_Z
+		const botEdge = rect.bottom - EDGE_Z
+
+		let dx = 0
+		let dy = 0
+		if (lastPtr.x < leftEdge) dx = -Math.min(22, Math.max(4, Math.round((leftEdge - lastPtr.x) * 0.25)))
+		else if (lastPtr.x > rightEdge) dx = Math.min(22, Math.max(4, Math.round((lastPtr.x - rightEdge) * 0.25)))
+		if (m === "move") {
+			if (lastPtr.y < topEdge) dy = -Math.min(14, Math.max(3, Math.round((topEdge - lastPtr.y) * 0.2)))
+			else if (lastPtr.y > botEdge) dy = Math.min(14, Math.max(3, Math.round((lastPtr.y - botEdge) * 0.2)))
+		}
+		if (dx || dy) {
+			if (dx) el.scrollLeft += dx
+			if (dy) el.scrollTop += dy
+			applyDragAt(lastPtr.x, lastPtr.y)
+		}
+		autoScrollRaf = requestAnimationFrame(tick)
+	}
+	autoScrollRaf = requestAnimationFrame(tick)
+}
+function stopAutoScroll() {
+	if (autoScrollRaf) {
+		cancelAnimationFrame(autoScrollRaf)
+		autoScrollRaf = 0
+	}
+}
+
 function onDown(e) {
 	if (e.button === 2) return
 	const loc = locate(e.clientX, e.clientY)
+	lastPtr.x = e.clientX
+	lastPtr.y = e.clientY
 	moved = false
 	menu.show = false
 	hidePopover(true)
@@ -477,6 +683,7 @@ function onDown(e) {
 	if ((canEdit || canRepair) && !loc.blocked) {
 		mode.value = "select"
 		Object.assign(sel, { active: true, bedId: loc.f.bed.id, row: loc.row, a: loc.col, b: loc.col })
+		startAutoScroll()
 		e.preventDefault()
 		return
 	}
@@ -502,8 +709,49 @@ function rangeFree(bedId, dFrom, dTo, ignoreId) {
 	return true
 }
 
+function applyDragAt(cx, cy) {
+	if (mode.value === "select" && sel.active) {
+		const loc = locate(cx, cy, true)
+		if (!loc || loc.region !== "grid") return
+		const dir = loc.col >= sel.a ? 1 : -1
+		let b = sel.a
+		for (let c = sel.a + dir; dir > 0 ? c <= loc.col : c >= loc.col; c += dir) {
+			if (layout.value.occ.get(sel.bedId)?.has(c) || layout.value.blk.get(sel.bedId)?.has(c)) break
+			b = c
+		}
+		if (b !== sel.b) moved = true
+		sel.b = b
+		return
+	}
+	if (mode.value === "move" || mode.value === "resize-l" || mode.value === "resize-r") {
+		const loc = locate(cx, cy, true)
+		if (!loc || loc.region !== "grid") return
+		const p = drag.p
+		const nights = dayDiff(p.date_from, p.date_to)
+		let bedId = p.bed_id
+		let dFrom = p.date_from
+		let dTo = p.date_to
+		if (mode.value === "move") {
+			bedId = loc.f.bed.id
+			dFrom = addDays(p.date_from, loc.col - drag.startCol)
+			dTo = addDays(dFrom, nights)
+		} else if (mode.value === "resize-l") {
+			dFrom = days.value[loc.col] || p.date_from
+			if (dayDiff(dFrom, dTo) < 1) dFrom = addDays(dTo, -1)
+		} else {
+			dTo = days.value[loc.col] || p.date_to
+			if (dayDiff(dFrom, dTo) < 1) dTo = addDays(dFrom, 1)
+		}
+		moved = bedId !== p.bed_id || dFrom !== p.date_from || dTo !== p.date_to
+		Object.assign(ghost, { active: moved, p, bedId, from: dFrom, to: dTo, ok: rangeFree(bedId, dFrom, dTo, p.id), x: cx, y: cy })
+	}
+}
+
 function onMove(e) {
+	lastPtr.x = e.clientX
+	lastPtr.y = e.clientY
 	if (!mode.value) {
+		if (popHovered.value || e.target?.closest?.(".pop")) return
 		const loc = locate(e.clientX, e.clientY)
 		hoverRow.value = loc?.region === "grid" ? loc.row : -1
 	}
@@ -516,53 +764,24 @@ function onMove(e) {
 		return
 	}
 	if (mode.value === "select" && sel.active) {
-		const loc = locate(e.clientX, e.clientY)
-		if (!loc || loc.region !== "grid") return
-		const dir = loc.col >= sel.a ? 1 : -1
-		let b = sel.a
-		for (let c = sel.a + dir; dir > 0 ? c <= loc.col : c >= loc.col; c += dir) {
-			if (layout.value.occ.get(sel.bedId)?.has(c) || layout.value.blk.get(sel.bedId)?.has(c)) break
-			b = c
-		}
-		if (b !== sel.b) moved = true
-		sel.b = b
+		applyDragAt(e.clientX, e.clientY)
 		return
 	}
 	if (mode.value === "armed") {
 		// Пока мышь почти на месте — это клик, а не перетаскивание
 		if (Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) < DRAG_THRESHOLD) return
 		mode.value = drag.kind
+		startAutoScroll()
 	}
 	if (mode.value === "move" || mode.value === "resize-l" || mode.value === "resize-r") {
-		const loc = locate(e.clientX, e.clientY)
-		if (!loc || loc.region !== "grid") return
-		const p = drag.p
-		const nights = dayDiff(p.date_from, p.date_to)
-		let bedId = p.bed_id
-		let dFrom = p.date_from
-		let dTo = p.date_to
-		if (mode.value === "move") {
-			bedId = loc.f.bed.id
-			// Сдвиг — от точки нажатия, а не от края экрана: у ленты, начатой левее видимого
-			// периода, прежний расчёт прыгал на первый видимый день
-			dFrom = addDays(p.date_from, loc.col - drag.startCol)
-			dTo = addDays(dFrom, nights)
-		} else if (mode.value === "resize-l") {
-			dFrom = days.value[loc.col] || p.date_from
-			if (dayDiff(dFrom, dTo) < 1) dFrom = addDays(dTo, -1)
-		} else {
-			dTo = days.value[loc.col] ? addDays(days.value[loc.col], 1) : p.date_to
-			if (dayDiff(dFrom, dTo) < 1) dTo = addDays(dFrom, 1)
-		}
-		// Призрак показываем, только когда что-то реально меняется
-		moved = bedId !== p.bed_id || dFrom !== p.date_from || dTo !== p.date_to
-		Object.assign(ghost, { active: moved, p, bedId, from: dFrom, to: dTo, ok: rangeFree(bedId, dFrom, dTo, p.id), x: e.clientX, y: e.clientY })
+		applyDragAt(e.clientX, e.clientY)
 		return
 	}
 	if (mode.value === null) hover(e)
 }
 
 async function onUp(e) {
+	stopAutoScroll()
 	if (mode.value === "select" && sel.active) {
 		const a = Math.min(sel.a, sel.b)
 		const b = Math.max(sel.a, sel.b)
@@ -667,36 +886,63 @@ function onContext(e) {
 
 /* ---------- поповер ---------- */
 const pop = reactive({ show: false, p: null, x: 0, y: 0, above: false })
+const popHovered = ref(false)
 let popTimer = null
 let hideTimer = null
 function hover(e) {
+	if (popHovered.value || e.target?.closest?.(".pop")) return
 	const loc = locate(e.clientX, e.clientY)
 	if (loc?.region === "grid" && loc.placement) {
-		if (pop.p === loc.placement) return
+		if (pop.show && pop.p?.id === loc.placement.id) {
+			clearTimeout(hideTimer)
+			return
+		}
 		clearTimeout(popTimer)
 		clearTimeout(hideTimer)
-		popTimer = setTimeout(() => showPopover(loc.placement, e.clientX, e.clientY), 140)
+		const row = loc.row
+		popTimer = setTimeout(() => showPopover(loc.placement, e.clientX, e.clientY, row), 220)
 	} else schedulePopHide()
 }
-function showPopover(p, x, y) {
+function showPopover(p, x, y, row) {
+	if (popHovered.value) return
+	const el = scrollEl.value
+	const rect = el?.getBoundingClientRect()
+	const rowTop = rect != null && row != null ? rect.top + HEAD + row * rowH.value - el.scrollTop : y - 14
+	const rowBot = rowTop + rowH.value
 	pop.p = p
 	pop.show = true
-	pop.above = y > window.innerHeight - 220
-	pop.x = Math.min(x, window.innerWidth - 280)
-	pop.y = pop.above ? y - 12 : y + 16
+	pop.above = rowBot > window.innerHeight - 230
+	pop.x = Math.max(12, Math.min(x - 40, window.innerWidth - 372))
+	pop.y = pop.above ? rowTop - 6 : rowBot + 6
 }
 function schedulePopHide() {
-	if (!pop.show) return
+	clearTimeout(popTimer)
+	if (!pop.show || popHovered.value) return
 	clearTimeout(hideTimer)
-	hideTimer = setTimeout(() => (pop.show = false), 220)
+	hideTimer = setTimeout(() => {
+		if (!popHovered.value) {
+			pop.show = false
+			pop.p = null
+		}
+	}, 360)
 }
 function hidePopover(now) {
 	clearTimeout(popTimer)
 	clearTimeout(hideTimer)
-	if (now) pop.show = false
+	popHovered.value = false
+	if (now) {
+		pop.show = false
+		pop.p = null
+	}
 }
 function keepPopover() {
+	popHovered.value = true
+	clearTimeout(popTimer)
 	clearTimeout(hideTimer)
+}
+function leavePopover() {
+	popHovered.value = false
+	schedulePopHide()
 }
 
 /* ---------- действия ---------- */
@@ -732,11 +978,15 @@ async function cancelBooking(p) {
 }
 function nudge(p, days) {
 	Object.assign(ghost, { active: false })
+	const nextFrom = addDays(p.date_from, days)
+	const nextTo = addDays(p.date_to, days)
 	const base = { bed_id: p.bed_id, resident_id: p.resident_id, status_id: p.status_id, stage: p.stage, comment: p.comment }
-	put(`/placements/${p.id}`, { ...base, date_from: addDays(p.date_from, days), date_to: addDays(p.date_to, days) })
+	put(`/placements/${p.id}`, { ...base, date_from: nextFrom, date_to: nextTo })
 		.then(() => {
 			menu.show = false
-			lastMove = { id: p.id, prev: { ...base, date_from: p.date_from, date_to: p.date_to } }
+			p.date_from = nextFrom
+			p.date_to = nextTo
+			lastMove = { id: p.id, prev: { ...base, date_from: addDays(nextFrom, -days), date_to: addDays(nextTo, -days) } }
 			toast.action(days > 0 ? "Сдвинуто на день вперёд" : "Сдвинуто на день назад", "Отменить (Ctrl+Z)", undoMove)
 			load()
 		})
@@ -784,8 +1034,7 @@ function onKey(e) {
 		case "Digit2":
 		case "Digit3":
 		case "Digit4":
-			span.value = [7, 14, 30, 60][Number(e.code.slice(-1)) - 1]
-			return load()
+			return setSpan([7, 14, 30, 60][Number(e.code.slice(-1)) - 1])
 		case "KeyF":
 			e.preventDefault()
 			return searchEl.value?.focus?.()
@@ -810,7 +1059,7 @@ const gridStyle = computed(() => ({
 	"--rack-row": rowH.value + "px",
 	"--rack-num": NUM + "px",
 	"--rack-bed": BED + "px",
-	width: LEFT + span.value * colW.value + "px",
+	width: LEFT + tapeLen.value * colW.value + "px",
 }))
 const selStyle = computed(() => {
 	if (!sel.active) return null
@@ -818,22 +1067,46 @@ const selStyle = computed(() => {
 	const b = Math.max(sel.a, sel.b)
 	return { top: sel.row * rowH.value + "px", left: a * colW.value + "px", width: (b - a + 1) * colW.value + "px", height: rowH.value + "px" }
 })
+const selTip = computed(() => {
+	if (!sel.active || mode.value !== "select") return null
+	const a = Math.min(sel.a, sel.b)
+	const b = Math.max(sel.a, sel.b)
+	const dFrom = days.value[a]
+	const dTo = b > a ? days.value[b] : days.value[a] ? addDays(days.value[a], 1) : null
+	if (!dFrom || !dTo) return null
+	const n = b > a ? b - a : 1
+	return {
+		text: `${dm(dFrom)} → ${dm(dTo)}`,
+		nights: `${n} ${nightsWord(n)}`,
+		x: Math.max(12, Math.min(lastPtr.x + 16, window.innerWidth - 300)),
+		y: Math.max(12, Math.min(lastPtr.y + 16, window.innerHeight - 48)),
+	}
+})
+function popDaysLeft(p) {
+	if (!p || p.stage !== "checked_in" || p.date_to <= todayStr) return ""
+	const n = dayDiff(todayStr, p.date_to)
+	return `осталось ${n} ${nightsWord(n)}`
+}
+const dragTipStyle = computed(() => ({
+	left: Math.max(12, Math.min(ghost.x + 16, window.innerWidth - 320)) + "px",
+	top: Math.max(12, Math.min(ghost.y + 16, window.innerHeight - 48)) + "px",
+}))
 </script>
 
 <template>
 	<div class="grid">
 		<div class="toolbar">
 			<div class="toolbar__row">
-				<Select v-model="hotelId" class="tb-hotel" title="Гостиница" @change="load">
+				<Select v-model="hotelId" class="tb-hotel" title="Гостиница" @change="load({ recenter: true })">
 					<option v-for="h in hotels" :key="h.id" :value="h.id">{{ h.name }}</option>
 				</Select>
 				<div class="tb-nav">
-					<IconButton icon="chevron-left" label="Неделя назад" @click="shiftFrom(-7)" />
-					<DateInput v-model="from" title="Начало периода" style="width: 11rem" @change="load" />
-					<IconButton icon="chevron-right" label="Неделя вперёд" @click="shiftFrom(7)" />
+					<IconButton icon="chevron-left" label="Неделя назад (←)" @click="shiftFrom(-7)" />
+					<DateInput :model-value="from" title="Начало периода" style="width: 11rem" @update:model-value="onDatePick" />
+					<IconButton icon="chevron-right" label="Неделя вперёд (→)" @click="shiftFrom(7)" />
 					<Button @click="goToday">Сегодня</Button>
 				</div>
-				<SegmentedControl :model-value="span" :options="SPANS" title="Сколько дней показывать" @update:model-value="(v) => { span = v; load() }" />
+				<SegmentedControl :model-value="span" :options="SPANS" title="Масштаб: сколько дней на экране" @update:model-value="setSpan" />
 				<span class="toolbar__grow" />
 				<div class="search-wrap">
 					<Icon name="search" class="search-ic" />
@@ -873,7 +1146,17 @@ const selStyle = computed(() => {
 			</div>
 		</div>
 
-		<div ref="scrollEl" class="rack" :class="{ busy, dense }" @pointerdown="onDown" @contextmenu="onContext" @pointerleave="schedulePopHide">
+		<div
+			ref="scrollEl"
+			class="rack"
+			:class="{ busy, dense }"
+			@scroll="onRackScroll"
+			@pointerdown="onDown"
+			@contextmenu="onContext"
+			@pointerleave="schedulePopHide"
+			@wheel="onRackWheel"
+		>
+			<div v-if="loading" class="rack-progress" aria-hidden="true" />
 			<div class="rack-inner" :style="gridStyle">
 				<!-- шапка -->
 				<div class="head">
@@ -902,7 +1185,7 @@ const selStyle = computed(() => {
 				<!-- тело -->
 				<div class="body" :style="{ height: layout.height + 'px' }">
 					<div class="rowlabels">
-						<div v-for="f in flatBeds" :key="f.bed.id" class="rowlabel" :class="{ hl: f.rowIndex === hoverRow }" :style="{ top: f.rowIndex * rowH + 'px' }">
+						<div v-for="f in flatBeds" :key="f.bed.id" class="rowlabel" :class="{ hl: f.rowIndex === hoverRow, 'room-sep': f.first && f.rowIndex > 0 }" :style="{ top: f.rowIndex * rowH + 'px' }">
 							<div class="num" :class="{ first: f.first }">
 								<template v-if="f.first"><b>№ {{ f.room.number }}</b><span class="cls">{{ f.room.beds.length }} мест</span></template>
 							</div>
@@ -910,9 +1193,9 @@ const selStyle = computed(() => {
 						</div>
 					</div>
 
-					<div class="canvas" :style="{ width: span * colW + 'px', height: layout.height + 'px' }">
+					<div class="canvas" :style="{ width: tapeLen * colW + 'px', height: layout.height + 'px' }">
 						<div v-for="(d, i) in dayInfo" :key="d.date" class="colline" :class="{ we: d.weekend }" :style="{ left: i * colW + 'px' }" />
-						<div v-for="f in flatBeds" :key="'r' + f.bed.id" class="rowline" :style="{ top: (f.rowIndex + 1) * rowH + 'px' }" />
+						<div v-for="f in flatBeds" :key="'r' + f.bed.id" class="rowline" :class="{ 'room-sep': f.bed === f.room.beds[f.room.beds.length - 1] }" :style="{ top: (f.rowIndex + 1) * rowH + 'px' }" />
 						<div v-if="hoverRow >= 0" class="rowhl" :style="{ top: hoverRow * rowH + 'px', height: rowH + 'px' }" />
 						<div v-if="layout.todayX != null" class="todayline" :style="{ left: layout.todayX + 'px' }" />
 
@@ -955,8 +1238,13 @@ const selStyle = computed(() => {
 			</div>
 		</div>
 
+		<!-- Подпись у курсора при протяжке нового диапазона -->
+		<div v-if="selTip" class="drag-tip" :style="{ left: selTip.x + 'px', top: selTip.y + 'px' }">
+			<b>{{ selTip.text }}</b> · {{ selTip.nights }}
+		</div>
+
 		<!-- Подпись у курсора при перетаскивании: куда и на какие даты -->
-		<div v-if="ghost.active && !confirmMove.show" class="drag-tip" :class="{ bad: !ghost.ok }" :style="{ left: ghost.x + 16 + 'px', top: ghost.y + 16 + 'px' }">
+		<div v-if="ghost.active && !confirmMove.show" class="drag-tip" :class="{ bad: !ghost.ok }" :style="dragTipStyle">
 			<template v-if="ghost.ok">
 				<b>{{ range(ghost.from, ghost.to) }}</b> · {{ dayDiff(ghost.from, ghost.to) }} {{ nightsWord(dayDiff(ghost.from, ghost.to)) }}
 				<span v-if="ghost.bedId !== ghost.p?.bed_id" class="drag-tip__bed">→ {{ bedName(ghost.bedId) }}</span>
@@ -983,18 +1271,43 @@ const selStyle = computed(() => {
 			</div>
 		</template>
 
-		<!-- поповер -->
-		<div v-if="pop.show && pop.p" class="pop" :class="{ above: pop.above }" :style="{ left: pop.x + 'px', top: pop.y + 'px' }" @pointerenter="keepPopover" @pointerleave="schedulePopHide">
-			<div class="row" style="gap: var(--gap-sm)">
-				<StatusDot :color="pop.p.status_color" size="12px" />
-				<b class="contrast">{{ pop.p.resident_name || pop.p.status_name }}</b>
+		<!-- поповер брони -->
+		<div
+			v-if="pop.show && pop.p"
+			class="pop"
+			:class="{ above: pop.above }"
+			:style="{ left: pop.x + 'px', top: pop.y + 'px', '--rc': pop.p.status_color }"
+			@pointerenter="keepPopover"
+			@pointerleave="leavePopover"
+		>
+			<div class="pop__head">
+				<Avatar :name="pop.p.resident_name || pop.p.status_name" size="2.1rem" />
+				<div class="pop__title">
+					<div class="pop__name">{{ pop.p.resident_name || pop.p.status_name }}</div>
+					<div class="pop__place">{{ bedName(pop.p.bed_id) }}</div>
+				</div>
+				<Chip :color="pop.p.status_color" dot>{{ STAGE_LABEL[pop.p.stage] || pop.p.status_name }}</Chip>
 			</div>
-			<div class="muted pop-sub">{{ stayText(pop.p) }}</div>
-			<div class="muted pop-sub">{{ STAGE_LABEL[pop.p.stage] || pop.p.status_name }}</div>
-			<p v-if="pop.p.comment" class="pop-note">{{ pop.p.comment }}</p>
-			<div v-if="canEdit" class="pop-acts">
+
+			<div class="pop__dates">
+				<Icon name="calendar" size="0.9rem" />
+				<span>{{ dm(pop.p.date_from) }} → {{ dm(pop.p.date_to) }}</span>
+				<span class="pop__nights">{{ dayDiff(pop.p.date_from, pop.p.date_to) }} {{ nightsWord(dayDiff(pop.p.date_from, pop.p.date_to)) }}</span>
+				<span v-if="popDaysLeft(pop.p)" class="pop__left">{{ popDaysLeft(pop.p) }}</span>
+			</div>
+
+			<div v-if="pop.p.comment" class="pop__note">
+				<Icon name="message-square" size="0.85rem" />
+				<span>{{ pop.p.comment }}</span>
+			</div>
+
+			<div v-if="canEdit" class="pop__acts">
 				<Button v-for="a in STAGE_ACTIONS[pop.p.stage] || []" :key="a.to" size="sm" :variant="a.variant" :icon="a.icon" @click="quickStage(pop.p, a.to)">{{ a.label }}</Button>
-				<Button size="sm" icon="pencil" @click="openPlacement(pop.p)">Открыть</Button>
+				<Button size="sm" icon="pencil" @click="openPlacement(pop.p); pop.show = false">Открыть</Button>
+				<span class="pop__spacer" />
+				<IconButton icon="chevron-left" label="Сдвинуть на день назад" size="sm" @click="nudge(pop.p, -1)" />
+				<IconButton icon="chevron-right" label="Сдвинуть на день вперёд" size="sm" @click="nudge(pop.p, 1)" />
+				<IconButton icon="trash" label="Отменить бронь" size="sm" variant="danger" @click="cancelBooking(pop.p)" />
 			</div>
 		</div>
 
@@ -1214,6 +1527,55 @@ const selStyle = computed(() => {
 	opacity: 0.7;
 	pointer-events: none;
 }
+.rack-progress {
+	position: sticky;
+	top: 0;
+	left: 0;
+	width: 100%;
+	height: 2px;
+	z-index: 6;
+	margin-bottom: -2px;
+	background: linear-gradient(90deg, transparent, var(--color-brand), transparent);
+	background-size: 40% 100%;
+	animation: rack-prog 0.9s linear infinite;
+}
+@keyframes rack-prog {
+	from {
+		background-position: -40% 0;
+	}
+	to {
+		background-position: 140% 0;
+	}
+}
+/* Понятное направление сдвига календаря: вперёд → лента скользит влево, назад → вправо */
+.rack.slide-next .months,
+.rack.slide-next .daysrow,
+.rack.slide-next .freerow,
+.rack.slide-next .canvas {
+	animation: rack-slide-next 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.rack.slide-prev .months,
+.rack.slide-prev .daysrow,
+.rack.slide-prev .freerow,
+.rack.slide-prev .canvas {
+	animation: rack-slide-prev 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes rack-slide-next {
+	from {
+		transform: translateX(44px);
+	}
+	to {
+		transform: translateX(0);
+	}
+}
+@keyframes rack-slide-prev {
+	from {
+		transform: translateX(-44px);
+	}
+	to {
+		transform: translateX(0);
+	}
+}
 .rack-inner {
 	position: relative;
 }
@@ -1226,7 +1588,7 @@ const selStyle = computed(() => {
 	height: 80px;
 }
 .corner {
-	position: absolute;
+	position: sticky;
 	left: 0;
 	top: 0;
 	width: calc(var(--rack-num) + var(--rack-bed));
@@ -1237,7 +1599,7 @@ const selStyle = computed(() => {
 	padding: 0 var(--gap-sm);
 	background: var(--color-raised-bg);
 	border-right: 1px solid var(--color-divider);
-	z-index: 2;
+	z-index: 5;
 	font-size: var(--font-size-xs);
 	font-weight: 700;
 	color: var(--color-secondary);
@@ -1345,6 +1707,9 @@ const selStyle = computed(() => {
 	align-items: center;
 	border-bottom: 1px solid var(--color-divider);
 }
+.rowlabel.room-sep {
+	box-shadow: inset 0 2px 0 color-mix(in srgb, var(--color-divider) 100%, var(--color-contrast) 10%);
+}
 .num {
 	width: var(--rack-num);
 	padding: 0 var(--gap-sm);
@@ -1371,6 +1736,7 @@ const selStyle = computed(() => {
 }
 .canvas {
 	position: relative;
+	z-index: 1;
 	margin-left: calc(var(--rack-num) + var(--rack-bed));
 }
 .colline {
@@ -1388,6 +1754,9 @@ const selStyle = computed(() => {
 	left: 0;
 	right: 0;
 	border-bottom: 1px solid var(--color-divider);
+}
+.rowline.room-sep {
+	border-bottom: 2px solid color-mix(in srgb, var(--color-divider) 100%, var(--color-contrast) 10%);
 }
 .todayline {
 	position: absolute;
@@ -1476,15 +1845,6 @@ const selStyle = computed(() => {
 .ribbon.roundR {
 	border-top-right-radius: 999px;
 	border-bottom-right-radius: 999px;
-}
-.ribbon:not(.ghost) {
-	animation: rib-in 260ms ease both;
-}
-@keyframes rib-in {
-	from {
-		opacity: 0;
-		transform: scaleX(0.96);
-	}
 }
 .ribbon:hover {
 	background: color-mix(in srgb, var(--rc) 38%, var(--color-raised-bg));
@@ -1663,30 +2023,127 @@ const selStyle = computed(() => {
 .pop {
 	position: fixed;
 	z-index: 60;
-	width: 264px;
-	padding: var(--gap-md);
+	width: 356px;
+	max-width: calc(100vw - 24px);
+	box-sizing: border-box;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 12px 14px;
 	background: var(--color-super-raised-bg);
 	border: 1px solid var(--color-divider);
-	border-radius: var(--radius-md);
-	box-shadow: var(--shadow-floating, 0 8px 24px rgba(0, 0, 0, 0.4));
+	border-top: 3px solid var(--rc, var(--color-brand));
+	border-radius: var(--radius-lg);
+	box-shadow: var(--shadow-floating), 0 14px 36px rgba(0, 0, 0, 0.22);
+	animation: k-pop-in 120ms ease;
+}
+/* Невидимый мостик между лентой и поповером — чтобы курсор не терял карточку при переходе */
+.pop::before {
+	content: "";
+	position: absolute;
+	left: 0;
+	right: 0;
+	top: -14px;
+	height: 14px;
 }
 .pop.above {
 	transform: translateY(-100%);
 }
-.pop-sub {
-	font-size: var(--font-size-xs);
-	margin-top: 4px;
+.pop.above::before {
+	top: auto;
+	bottom: -14px;
 }
-.pop-note {
-	margin: var(--gap-xs) 0 0;
-	font-size: var(--font-size-xs);
-	white-space: pre-wrap;
-}
-.pop-acts {
+.pop__head {
 	display: flex;
-	gap: var(--gap-xs);
+	align-items: center;
+	gap: 10px;
+	min-width: 0;
+}
+.pop__head > * {
+	flex-shrink: 0;
+}
+.pop__title {
+	min-width: 0;
+	flex: 1 1 auto;
+}
+.pop__name {
+	font-weight: 800;
+	font-size: var(--font-size-sm);
+	color: var(--color-contrast);
+	line-height: 1.25;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.pop__place {
+	font-size: var(--font-size-xs);
+	color: var(--color-secondary);
+	margin-top: 1px;
+}
+.pop__dates {
+	display: flex;
+	align-items: center;
 	flex-wrap: wrap;
-	margin-top: var(--gap-sm);
+	gap: 6px;
+	padding: 7px 10px;
+	border-radius: var(--radius-md);
+	background: var(--color-bg);
+	border: 1px solid var(--color-divider);
+	font-size: var(--font-size-xs);
+	font-weight: 700;
+	color: var(--color-contrast);
+	min-width: 0;
+}
+.pop__dates :deep(svg) {
+	color: var(--color-secondary);
+	flex-shrink: 0;
+}
+.pop__nights {
+	padding: 1px 7px;
+	border-radius: 999px;
+	background: var(--color-brand-highlight);
+	color: var(--color-brand-text);
+	font-size: 11px;
+	white-space: nowrap;
+}
+.pop__left {
+	width: 100%;
+	font-weight: 500;
+	color: var(--color-secondary);
+	padding-left: 20px;
+	margin-top: -2px;
+}
+.pop__note {
+	display: flex;
+	align-items: flex-start;
+	gap: 7px;
+	padding: 7px 10px;
+	border-radius: var(--radius-md);
+	background: color-mix(in srgb, var(--color-button-bg) 65%, transparent);
+	font-size: var(--font-size-xs);
+	color: var(--color-base);
+	line-height: 1.35;
+	white-space: pre-wrap;
+	word-break: break-word;
+	min-width: 0;
+}
+.pop__note :deep(svg) {
+	color: var(--color-secondary);
+	flex-shrink: 0;
+	margin-top: 2px;
+}
+.pop__acts {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 4px;
+	padding-top: 8px;
+	border-top: 1px solid var(--color-divider);
+	min-width: 0;
+}
+.pop__spacer {
+	flex: 1;
+	min-width: 4px;
 }
 .ctx {
 	position: fixed;
