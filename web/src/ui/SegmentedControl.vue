@@ -60,16 +60,16 @@ const thumb = useIndicator(root, () => [model.value, props.options.map((o) => o.
 	color: var(--color-contrast);
 }
 .k-seg__btn.on {
-	color: var(--color-brand-text);
+	color: var(--color-contrast);
 }
-/* Подсветка выбранного — одна плашка, которая переезжает */
+/* Подсветка выбранного — приподнятая пилюля в стиле Noctrinth */
 .k-seg {
 	position: relative;
 }
 .k-seg__btn {
 	position: relative;
 	z-index: 1;
-	transition: color var(--speed);
+	transition: color 150ms ease-out;
 }
 .k-seg__thumb {
 	position: absolute;
@@ -77,8 +77,10 @@ const thumb = useIndicator(root, () => [model.value, props.options.map((o) => o.
 	top: 3px;
 	bottom: 3px;
 	border-radius: var(--radius-sm);
-	background: var(--color-brand-highlight);
-	transition: transform 260ms cubic-bezier(0.3, 0.7, 0.2, 1), width 260ms cubic-bezier(0.3, 0.7, 0.2, 1);
+	background: var(--surface-4);
+	box-shadow: var(--shadow-card);
+	border: 1px solid var(--color-button-border);
+	transition: transform 240ms cubic-bezier(0.2, 0.8, 0.2, 1), width 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
 	pointer-events: none;
 }
 .k-seg__count {

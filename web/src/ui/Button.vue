@@ -40,18 +40,20 @@ const cls = computed(() => ["k-btn", `k-btn--${props.variant}`, `k-btn--${props.
 	font-weight: var(--font-weight-bold);
 	font-size: var(--font-size-sm);
 	cursor: pointer;
+	user-select: none;
 	white-space: nowrap;
-	transition: background-color var(--speed-fast), border-color var(--speed-fast), filter var(--speed-fast), transform var(--speed-fast);
+	transition: background-color 150ms ease-out, border-color 150ms ease-out, box-shadow 150ms ease-out, filter 150ms ease-out, transform 150ms ease-out;
 }
-.k-btn:hover {
-	border-color: var(--color-brand);
+.k-btn:hover:not(:disabled) {
+	filter: brightness(var(--hover-brightness));
+	border-color: color-mix(in srgb, var(--color-brand) 55%, var(--color-button-border));
 }
-.k-btn:active {
-	transform: translateY(1px);
+.k-btn:active:not(:disabled) {
+	transform: scale(0.97);
 }
 .k-btn:focus-visible {
 	outline: none;
-	box-shadow: var(--focus-ring);
+	box-shadow: 0 0 0 3px var(--brand-shadow);
 }
 .k-btn:disabled {
 	opacity: 0.5;

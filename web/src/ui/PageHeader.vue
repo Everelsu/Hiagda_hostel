@@ -17,7 +17,10 @@ function goBack() {
 			<Icon name="chevron-left" />
 		</button>
 		<div class="k-pagehead__titles">
-			<h1 class="k-pagehead__title"><Icon v-if="icon" :name="icon" /> {{ title }}</h1>
+			<h1 class="k-pagehead__title">
+				<span v-if="icon" class="k-pagehead__ico"><Icon :name="icon" size="1.15rem" /></span>
+				<span>{{ title }}</span>
+			</h1>
 			<p v-if="subtitle" class="k-pagehead__subtitle">{{ subtitle }}</p>
 		</div>
 		<div v-if="$slots.actions" class="k-pagehead__actions"><slot name="actions" /></div>
@@ -41,10 +44,14 @@ function goBack() {
 	color: var(--color-base);
 	cursor: pointer;
 	flex-shrink: 0;
+	transition: border-color 150ms ease-out, color 150ms ease-out, transform 150ms ease-out;
 }
 .k-pagehead__back:hover {
 	border-color: var(--color-brand);
 	color: var(--color-contrast);
+}
+.k-pagehead__back:active {
+	transform: scale(0.95);
 }
 .k-pagehead__titles {
 	flex: 1;
@@ -55,6 +62,17 @@ function goBack() {
 	align-items: center;
 	gap: var(--gap-sm);
 	font-size: var(--font-size-xl);
+}
+.k-pagehead__ico {
+	display: inline-grid;
+	place-items: center;
+	width: 2.25rem;
+	height: 2.25rem;
+	border-radius: var(--radius-md);
+	background: var(--color-brand-highlight);
+	border: 1px solid color-mix(in srgb, var(--color-brand) 22%, transparent);
+	color: var(--color-brand-text);
+	flex-shrink: 0;
 }
 .k-pagehead__subtitle {
 	font-size: var(--font-size-sm);

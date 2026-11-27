@@ -31,7 +31,7 @@ defineProps({ invalid: Boolean })
 .k-select select:focus {
 	outline: none;
 	border-color: var(--color-brand);
-	box-shadow: 0 0 0 3px var(--color-brand-highlight);
+	box-shadow: 0 0 0 3px var(--brand-shadow);
 }
 .k-select__arrow {
 	position: absolute;

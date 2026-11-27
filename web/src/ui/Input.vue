@@ -7,7 +7,8 @@ import Icon from "@/components/Icon.vue"
 defineOptions({ inheritAttrs: false })
 
 const model = defineModel({ type: [String, Number], default: "" })
-const props = defineProps({ invalid: Boolean, type: { type: String, default: "text" } })
+const props = defineProps({ invalid: Boolean, clearable: Boolean, type: { type: String, default: "text" } })
+const emit = defineEmits(["clear"])
 
 // Позволяет родителю ставить фокус (горячие клавиши, автофокус в формах)
 const el = ref(null)
@@ -22,6 +23,20 @@ const isPassword = computed(() => props.type === "password")
 const revealed = ref(false)
 const inputType = computed(() => (isPassword.value && revealed.value ? "text" : props.type))
 const revealLabel = computed(() => (revealed.value ? "Скрыть пароль" : "Показать пароль"))
+const showClear = computed(() => props.clearable && !isPassword.value && String(model.value ?? "") !== "")
+
+function clearInput() {
+	model.value = ""
+	emit("clear")
+	el.value?.focus()
+}
+function onKey(e) {
+	if (e.key === "Escape" && showClear.value) {
+		e.preventDefault()
+		e.stopPropagation()
+		clearInput()
+	}
+}
 </script>
 
 <template>
@@ -45,6 +60,28 @@ const revealLabel = computed(() => (revealed.value ? "Скрыть пароль"
 			@click.stop="revealed = !revealed"
 		>
 			<Icon :name="revealed ? 'eye-off' : 'eye'" />
+		</button>
+	</div>
+	<div v-else-if="clearable" class="k-input-pw" :class="$attrs.class" :style="$attrs.style">
+		<input
+			ref="el"
+			v-model="model"
+			:type="type"
+			class="k-input"
+			:class="{ 'k-input--invalid': invalid, 'k-input--pw': showClear }"
+			v-bind="{ ...$attrs, class: undefined, style: undefined }"
+			@keydown="onKey"
+		/>
+		<button
+			v-if="showClear"
+			type="button"
+			class="k-input__reveal"
+			aria-label="Очистить"
+			title="Очистить (Esc)"
+			@mousedown.prevent
+			@click.stop="clearInput"
+		>
+			<Icon name="x" size="0.95em" />
 		</button>
 	</div>
 	<input

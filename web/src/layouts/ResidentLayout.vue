@@ -6,11 +6,12 @@ import { post } from "@/api/client"
 import { toast } from "@/toast"
 import { loadFeed, unread, feed } from "@/api/me"
 import { onRealtime } from "@/realtime"
-import { theme, toggleTheme } from "@/utils/theme"
+import { theme, toggleTheme, fontScale, setFontScale, FONT_SCALES } from "@/utils/theme"
 import { useIndicator } from "@/ui/useIndicator"
 import Icon from "@/components/Icon.vue"
-import BrandMark from "@/components/BrandMark.vue"
+import HataBrand from "@/components/HataBrand.vue"
 import Modal from "@/components/Modal.vue"
+import FontScaleMenu from "@/components/FontScaleMenu.vue"
 import { Input, Field, Button } from "@/ui"
 
 const router = useRouter()
@@ -48,7 +49,28 @@ watch(activeIndex, (now, before) => (dir.value = now >= before ? "fwd" : "back")
 const top = ref(null)
 const topH = ref(0)
 let ro = null
+function onResKey(e) {
+	if (!e.altKey || e.ctrlKey || e.metaKey) return
+	const idx = FONT_SCALES.findIndex((s) => s.value === fontScale.value)
+	if (e.code === "Equal" || e.code === "NumpadAdd") {
+		e.preventDefault()
+		const next = FONT_SCALES[Math.min(FONT_SCALES.length - 1, (idx < 0 ? 1 : idx) + 1)]
+		setFontScale(next.value)
+		toast.info(`Размер текста: ${next.label.toLowerCase()} (${next.pct})`)
+	} else if (e.code === "Minus" || e.code === "NumpadSubtract") {
+		e.preventDefault()
+		const next = FONT_SCALES[Math.max(0, (idx < 0 ? 1 : idx) - 1)]
+		setFontScale(next.value)
+		toast.info(`Размер текста: ${next.label.toLowerCase()} (${next.pct})`)
+	} else if (e.code === "Digit0" || e.code === "Numpad0") {
+		e.preventDefault()
+		setFontScale("md")
+		toast.info("Размер текста: обычный (100%)")
+	}
+}
+
 onMounted(() => {
+	window.addEventListener("keydown", onResKey)
 	if (auth.user?.resident_id) loadFeed().catch(() => {})
 	const measure = () => (topH.value = top.value?.offsetHeight || 0)
 	measure()
@@ -71,6 +93,7 @@ const stopRealtime = onRealtime(async (e) => {
 	}
 })
 onUnmounted(() => {
+	window.removeEventListener("keydown", onResKey)
 	ro?.disconnect()
 	stopRealtime()
 })
@@ -98,7 +121,7 @@ async function changePassword() {
 	<div class="res-shell" :style="topH ? { '--res-top-h': topH + 'px' } : null">
 		<header ref="top" class="res-top">
 			<div class="res-top__inner">
-				<router-link to="/me" class="brand-mark"><BrandMark size="1.6rem" /> Хиагда</router-link>
+				<router-link to="/me" class="brand-mark"><HataBrand compact /></router-link>
 				<nav ref="topNav" class="res-nav">
 					<span class="res-nav__thumb" :style="topThumb" aria-hidden="true" />
 					<router-link v-for="(t, i) in tabs" :key="t.to" :to="t.to" :class="{ on: activeIndex === i }">
@@ -106,11 +129,14 @@ async function changePassword() {
 						<span v-if="t.badge && unread > 0" :key="unread" class="dot-badge">{{ unread }}</span>
 					</router-link>
 				</nav>
-				<button type="button" class="theme-btn" :aria-label="theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'" @click="toggleTheme">
-					<Transition name="spin" mode="out-in">
-						<Icon :key="theme" :name="theme === 'dark' ? 'moon' : 'sun'" size="1.15rem" />
-					</Transition>
-				</button>
+				<div style="display: inline-flex; align-items: center; gap: 4px">
+					<FontScaleMenu />
+					<button type="button" class="theme-btn" :aria-label="theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'" @click="toggleTheme">
+						<Transition name="spin" mode="out-in">
+							<Icon :key="theme" :name="theme === 'dark' ? 'moon' : 'sun'" size="1.15rem" />
+						</Transition>
+					</button>
+				</div>
 			</div>
 		</header>
 

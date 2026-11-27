@@ -1,5 +1,5 @@
 <script setup>
-import { toasts, dismissToast } from "@/toast"
+import { toasts, dismissToast, pauseToast, resumeToast } from "@/toast"
 import Icon from "@/components/Icon.vue"
 
 const ICON = { success: "check", error: "x", info: "info" }
@@ -9,10 +9,18 @@ const ICON = { success: "check", error: "x", info: "info" }
 	<Teleport to="body">
 		<div class="k-toasts">
 			<TransitionGroup name="k-toast">
-				<div v-for="t in toasts" :key="t.id" class="k-toast" :class="`k-toast--${t.variant || 'info'}`">
+				<div
+					v-for="t in toasts"
+					:key="t.id"
+					class="k-toast"
+					:class="`k-toast--${t.variant || 'info'}`"
+					@mouseenter="pauseToast(t.id)"
+					@mouseleave="resumeToast(t.id)"
+					@click="!t.action && dismissToast(t.id)"
+				>
 					<Icon :name="ICON[t.variant] || 'info'" class="k-toast__ico" />
 					<span>{{ t.message }}</span>
-					<button v-if="t.action" type="button" class="k-toast__act" @click="dismissToast(t.id); t.action.run()">{{ t.action.label }}</button>
+					<button v-if="t.action" type="button" class="k-toast__act" @click.stop="dismissToast(t.id); t.action.run()">{{ t.action.label }}</button>
 				</div>
 			</TransitionGroup>
 		</div>

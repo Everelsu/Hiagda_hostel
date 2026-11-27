@@ -1,22 +1,38 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, watch } from "vue"
-import { useRoute } from "vue-router"
+import { useRoute, useRouter } from "vue-router"
 import { useAuthStore } from "@/stores/auth"
 import { useCounters } from "@/stores/counters"
 import { onRealtime } from "@/realtime"
 import { STAFF_NAV } from "@/config/nav"
-import { theme, toggleTheme } from "@/utils/theme"
+import { theme, toggleTheme, fontScale, setFontScale, FONT_SCALES } from "@/utils/theme"
+import { toast } from "@/toast"
 import Icon from "@/components/Icon.vue"
-import BrandMark from "@/components/BrandMark.vue"
+import HataBrand from "@/components/HataBrand.vue"
 import CommandPalette from "@/components/CommandPalette.vue"
+import FontScaleMenu from "@/components/FontScaleMenu.vue"
 import Modal from "@/components/Modal.vue"
 import RecoveryCodes from "@/components/RecoveryCodes.vue"
 import { post } from "@/api/client"
 import { IconButton, Badge, Avatar, Button, Input, Field } from "@/ui"
 
 const route = useRoute()
+const router = useRouter()
 const auth = useAuthStore()
 const counters = useCounters()
+const hotkeysOpen = ref(false)
+const contentEl = ref(null)
+const showTopBtn = ref(false)
+function onContentScroll() {
+	showTopBtn.value = (contentEl.value?.scrollTop || 0) > 400
+}
+function scrollToTop() {
+	contentEl.value?.scrollTo({ top: 0, behavior: "smooth" })
+}
+function navIndex(to) {
+	const i = palettePages.value.findIndex((p) => p.to === to)
+	return i >= 0 && i < 9 ? i + 1 : 0
+}
 
 const recoveryOpen = ref(false)
 const recoveryPassword = ref("")
@@ -47,22 +63,72 @@ const groups = computed(() =>
 )
 const pageTitle = computed(() => {
 	for (const g of STAFF_NAV) for (const i of g.items) if (route.path.startsWith(i.to)) return i.label
-	return "Хиагда"
+	return "Х.А.Т.А."
 })
+watch(
+	[pageTitle, () => counters.issues],
+	([title, n]) => {
+		const prefix = n > 0 ? `(${n}) ` : ""
+		document.title = title === "Х.А.Т.А." ? `${prefix}Х.А.Т.А.` : `${prefix}${title} — Х.А.Т.А.`
+	},
+	{ immediate: true },
+)
 
 const palettePages = computed(() => groups.value.flatMap((g) => g.items.map((i) => ({ ...i, group: g.heading }))))
 const paletteActions = computed(() => [
 	{ id: "theme", icon: theme.value === "dark" ? "sun" : "moon", label: theme.value === "dark" ? "Светлая тема" : "Тёмная тема", run: toggleTheme },
+	{ id: "scale-lg", icon: "eye", label: fontScale.value === "lg" ? "Обычный размер текста (100%)" : "Крупный текст интерфейса (112%)", run: () => setFontScale(fontScale.value === "lg" ? "md" : "lg") },
+	{ id: "hotkeys", icon: "command", label: "Горячие клавиши (?)", run: () => (hotkeysOpen.value = true) },
 	{ id: "logout", icon: "log-out", label: "Выйти из системы", run: logout },
 ])
 
-// Ctrl+K / ⌘K — в любом месте; «/» — когда фокус не в поле ввода
+function stepFontScale(dir) {
+	const idx = FONT_SCALES.findIndex((s) => s.value === fontScale.value)
+	const next = FONT_SCALES[Math.max(0, Math.min(FONT_SCALES.length - 1, (idx < 0 ? 1 : idx) + dir))]
+	if (next && next.value !== fontScale.value) {
+		setFontScale(next.value)
+		toast.info(`Размер текста: ${next.label.toLowerCase()} (${next.pct})`)
+	}
+}
+
+// Глобальные горячие клавиши — работают и в русской раскладке через e.code
 function onGlobalKey(e) {
 	const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable
-	// e.code — физическая клавиша, работает и в русской раскладке (К/Л, «.»)
-	if (((e.ctrlKey || e.metaKey) && e.code === "KeyK") || (e.code === "Slash" && !e.shiftKey && !e.ctrlKey && !typing)) {
+	if (((e.ctrlKey || e.metaKey) && e.code === "KeyK") || (e.code === "Slash" && !e.shiftKey && !e.ctrlKey && !e.altKey && !typing)) {
 		e.preventDefault()
 		paletteOpen.value = !paletteOpen.value
+		return
+	}
+	// Alt + 1..9 — быстрый переход по разделам бокового меню
+	if (e.altKey && !e.ctrlKey && !e.metaKey && /^Digit[1-9]$/.test(e.code)) {
+		const idx = Number(e.code.slice(5)) - 1
+		const target = palettePages.value[idx]
+		if (target) {
+			e.preventDefault()
+			router.push(target.to)
+		}
+		return
+	}
+	// Alt + (= / - / 0) — масштаб текста интерфейса
+	if (e.altKey && !e.ctrlKey && !e.metaKey) {
+		if (e.code === "Equal" || e.code === "NumpadAdd") {
+			e.preventDefault()
+			return stepFontScale(1)
+		}
+		if (e.code === "Minus" || e.code === "NumpadSubtract") {
+			e.preventDefault()
+			return stepFontScale(-1)
+		}
+		if (e.code === "Digit0" || e.code === "Numpad0") {
+			e.preventDefault()
+			setFontScale("md")
+			return toast.info("Размер текста: обычный (100%)")
+		}
+	}
+	// «?» — шпаргалка по клавишам (кроме календаря, где «?» открывает свою справку)
+	if (!typing && !e.ctrlKey && !e.metaKey && !e.altKey && e.key === "?" && !route.path.startsWith("/app/rack")) {
+		e.preventDefault()
+		hotkeysOpen.value = !hotkeysOpen.value
 	}
 }
 onMounted(() => window.addEventListener("keydown", onGlobalKey))
@@ -91,11 +157,18 @@ onUnmounted(stopRealtime)
 <template>
 	<div class="shell">
 		<aside class="sidebar" :class="{ open: mobileOpen }">
-			<div class="brand-mark sidebar__brand"><BrandMark size="1.6rem" /> Хиагда</div>
+			<div class="brand-mark sidebar__brand"><HataBrand /></div>
 			<nav class="nav">
 				<template v-for="g in groups" :key="g.heading">
 					<div class="nav__heading">{{ g.heading }}</div>
-					<router-link v-for="item in g.items" :key="item.to" :to="item.to" active-class="active" class="nav__link">
+					<router-link
+						v-for="item in g.items"
+						:key="item.to"
+						:to="item.to"
+						active-class="active"
+						class="nav__link"
+						:title="navIndex(item.to) ? `${item.label} (Alt+${navIndex(item.to)})` : item.label"
+					>
 						<Icon :name="item.icon" />
 						<span class="nav__label">{{ item.label }}</span>
 						<Badge v-if="badgeValue(item) > 0" :key="badgeValue(item)" variant="danger" class="nav__badge">{{ badgeValue(item) }}</Badge>
@@ -127,9 +200,16 @@ onUnmounted(stopRealtime)
 					<kbd>{{ isMac ? "⌘" : "Ctrl" }} K</kbd>
 				</button>
 				<div class="spacer" />
+				<Transition name="topbtn">
+					<button v-if="showTopBtn" type="button" class="top-up" title="Наверх" aria-label="Наверх" @click="scrollToTop">
+						<Icon name="chevron-up" size="1rem" />
+						<span>Наверх</span>
+					</button>
+				</Transition>
+				<FontScaleMenu />
 				<IconButton :icon="theme === 'dark' ? 'moon' : 'sun'" :label="theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'" @click="toggleTheme" />
 			</header>
-			<main class="content">
+			<main ref="contentEl" class="content" @scroll.passive="onContentScroll">
 				<router-view v-slot="{ Component, route: r }">
 					<Transition name="page" mode="out-in"><component :is="Component" :key="r.path" /></Transition>
 				</router-view>
@@ -145,6 +225,23 @@ onUnmounted(stopRealtime)
 			</form>
 		</Modal>
 		<RecoveryCodes v-if="recoveryCodes" :codes="recoveryCodes" :username="auth.user.username" @done="recoveryCodes = null" />
+		<Modal v-if="hotkeysOpen" title="Горячие клавиши" @close="hotkeysOpen = false">
+			<div class="hk-list">
+				<div class="hk-sec">Навигация и интерфейс</div>
+				<div class="hk-row"><span>Быстрый поиск разделов и вахтовиков</span><span><kbd>{{ isMac ? "⌘" : "Ctrl" }} K</kbd> или <kbd>/</kbd></span></div>
+				<div class="hk-row"><span>Переход по разделам меню</span><span><kbd>Alt</kbd> + <kbd>1</kbd>…<kbd>9</kbd></span></div>
+				<div class="hk-row"><span>Размер текста интерфейса</span><span><kbd>Alt</kbd> + <kbd>+</kbd> / <kbd>−</kbd> / <kbd>0</kbd></span></div>
+				<div class="hk-row"><span>Эта справка</span><span><kbd>?</kbd></span></div>
+				<div class="hk-sec">Окна и формы</div>
+				<div class="hk-row"><span>Сохранить форму</span><span><kbd>{{ isMac ? "⌘" : "Ctrl" }}</kbd> + <kbd>Enter</kbd></span></div>
+				<div class="hk-row"><span>Закрыть окно</span><span><kbd>Esc</kbd></span></div>
+				<div class="hk-sec">Таблица (Excel-режим)</div>
+				<div class="hk-row"><span>Копировать / вставить (совместимо с Excel)</span><span><kbd>Ctrl+C</kbd> / <kbd>Ctrl+V</kbd></span></div>
+				<div class="hk-row"><span>Отменить / повторить</span><span><kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Y</kbd></span></div>
+				<div class="hk-row"><span>Найти и заменить</span><span><kbd>Ctrl+H</kbd></span></div>
+				<div class="hk-row"><span>Сохранить все изменения</span><span><kbd>Ctrl+S</kbd></span></div>
+			</div>
+		</Modal>
 		<CommandPalette v-model="paletteOpen" :pages="palettePages" :actions="paletteActions" :search-residents="!auth.isRepairOnly" />
 	</div>
 </template>
@@ -205,8 +302,13 @@ onUnmounted(stopRealtime)
 		transform: scale(0.4);
 	}
 }
-.nav__link {
-	transition: background-color var(--speed-fast), color var(--speed-fast);
+.nav__link,
+.navbtn {
+	transition: background-color 150ms ease-out, color 150ms ease-out, transform 150ms ease-out;
+}
+.nav__link:active,
+.navbtn:active {
+	transform: scale(0.98);
 }
 .nav__label {
 	flex: 1;
@@ -372,5 +474,73 @@ onUnmounted(stopRealtime)
 	.content {
 		padding: var(--gap-lg);
 	}
+}
+.hk-list {
+	display: grid;
+	gap: 6px;
+	font-size: var(--font-size-sm);
+}
+.hk-sec {
+	font-size: var(--font-size-xs);
+	font-weight: 700;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	color: var(--color-secondary);
+	margin-top: var(--gap-sm);
+}
+.hk-sec:first-child {
+	margin-top: 0;
+}
+.hk-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--gap-md);
+	padding: 4px 0;
+	border-bottom: 1px solid var(--color-divider);
+}
+.hk-row:last-child {
+	border-bottom: none;
+}
+.hk-row kbd {
+	font-family: var(--font-mono);
+	font-size: var(--font-size-xs);
+	padding: 2px 6px;
+	border-radius: var(--radius-xs);
+	background: var(--color-bg);
+	border: 1px solid var(--color-divider);
+	color: var(--color-contrast);
+}
+.top-up {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	height: 2rem;
+	padding: 0 10px;
+	border-radius: var(--radius-max);
+	border: 1px solid var(--color-divider);
+	background: var(--color-bg);
+	color: var(--color-contrast);
+	font: inherit;
+	font-size: var(--font-size-xs);
+	font-weight: 700;
+	cursor: pointer;
+	transition: border-color 150ms ease-out, color 150ms ease-out, transform 150ms ease-out;
+}
+.top-up:hover {
+	border-color: var(--color-brand);
+	color: var(--color-brand-text);
+}
+.top-up:active {
+	transform: scale(0.96);
+}
+.topbtn-enter-active,
+.topbtn-leave-active {
+	transition: opacity 160ms ease, transform 160ms ease;
+}
+.topbtn-enter-from,
+.topbtn-leave-to {
+	opacity: 0;
+	transform: translateY(-4px);
 }
 </style>

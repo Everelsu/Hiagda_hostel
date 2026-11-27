@@ -11,7 +11,11 @@ const props = defineProps({
 const style = computed(() => {
 	if (!props.color) return {}
 	if (props.solid) return { background: props.color, borderColor: "transparent", color: "#0c0c0c" }
-	return { color: props.color, borderColor: props.color }
+	return {
+		color: props.color,
+		background: `color-mix(in srgb, ${props.color} 11%, transparent)`,
+		borderColor: `color-mix(in srgb, ${props.color} 28%, transparent)`,
+	}
 })
 </script>
 

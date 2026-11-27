@@ -5,10 +5,12 @@
 		<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
 		<title>Хиагда — учёт номерного фонда</title>
 		<script>
-			// Тема до первой отрисовки, без вспышки: сохранённая, иначе как в системе
+			// Тема и масштаб текста до первой отрисовки, без вспышки
 			try {
 				var t = localStorage.getItem("noch_theme") || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark")
 				document.documentElement.setAttribute("data-theme", t)
+				var s = localStorage.getItem("noch_font_scale")
+				if (s) document.documentElement.setAttribute("data-scale", s)
 			} catch (e) {}
 		</script>
 		<link rel="manifest" href="/manifest.webmanifest" />

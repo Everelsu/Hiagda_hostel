@@ -16,8 +16,14 @@ const router = useRouter()
 const q = ref("")
 const active = ref(0)
 const input = ref(null)
+const listEl = ref(null)
 const people = ref([])
 let timer
+
+watch(active, async () => {
+	await nextTick()
+	listEl.value?.querySelector(".cp__item.on")?.scrollIntoView({ block: "nearest" })
+})
 
 const norm = (s) => String(s || "").toLowerCase().replace(/ё/g, "е")
 
@@ -85,7 +91,7 @@ function onKey(e) {
 					<input ref="input" v-model="q" placeholder="Раздел, вахтовик или действие…" autocomplete="off" spellcheck="false" />
 					<kbd>Esc</kbd>
 				</div>
-				<ul class="cp__list" role="listbox">
+				<ul ref="listEl" class="cp__list" role="listbox">
 					<li
 						v-for="(r, i) in results"
 						:key="r.key"

@@ -26,7 +26,11 @@ defineProps({
 	background: transparent;
 	color: var(--color-base);
 	cursor: pointer;
-	transition: background-color var(--speed-fast), color var(--speed-fast);
+	user-select: none;
+	transition: background-color 150ms ease-out, color 150ms ease-out, transform 150ms ease-out, box-shadow 150ms ease-out;
+}
+.k-iconbtn:active:not(:disabled) {
+	transform: scale(0.94);
 }
 .k-iconbtn--sm {
 	width: var(--control-h-sm);

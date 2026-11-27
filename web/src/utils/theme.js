@@ -5,6 +5,23 @@ import { ref } from "vue"
 let busy = false
 export const theme = ref(document.documentElement.getAttribute("data-theme") || "dark")
 
+export const FONT_SCALES = [
+	{ value: "sm", label: "Компактный", pct: "92%" },
+	{ value: "md", label: "Обычный", pct: "100%" },
+	{ value: "lg", label: "Крупный", pct: "112%" },
+	{ value: "xl", label: "Очень крупный", pct: "125%" },
+]
+export const fontScale = ref(document.documentElement.getAttribute("data-scale") || "md")
+
+export function setFontScale(next) {
+	if (!FONT_SCALES.some((s) => s.value === next)) next = "md"
+	fontScale.value = next
+	document.documentElement.setAttribute("data-scale", next)
+	try {
+		localStorage.setItem("noch_font_scale", next)
+	} catch {}
+}
+
 function apply(next) {
 	document.documentElement.setAttribute("data-theme", next)
 	theme.value = next

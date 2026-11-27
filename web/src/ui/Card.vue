@@ -19,7 +19,7 @@ defineProps({ title: String, subtitle: String, pad: { type: String, default: "lg
 .k-card {
 	background: var(--color-raised-bg);
 	border: 1px solid var(--color-divider);
-	border-radius: var(--radius-lg);
+	border-radius: var(--radius-xl);
 	box-shadow: var(--shadow-card);
 }
 .k-card--lg {
@@ -40,12 +40,16 @@ defineProps({ title: String, subtitle: String, pad: { type: String, default: "lg
 	margin-bottom: 0;
 }
 .k-card--interactive {
-	transition: border-color var(--speed-fast), transform var(--speed-fast);
+	transition: border-color 150ms ease-out, transform 150ms ease-out, box-shadow 150ms ease-out;
 	cursor: pointer;
 }
 .k-card--interactive:hover {
 	border-color: var(--color-brand);
 	transform: translateY(-1px);
+	box-shadow: var(--shadow-floating);
+}
+.k-card--interactive:active {
+	transform: scale(0.99);
 }
 .k-card__head {
 	display: flex;

@@ -1,22 +1,47 @@
 <script setup>
-import { onMounted, onUnmounted } from "vue"
+import { ref, onMounted, onUnmounted, nextTick } from "vue"
 import IconButton from "@/ui/IconButton.vue"
 
 // persistent — не закрывать кликом мимо и Esc (например, окно с одноразовыми паролями)
 const props = defineProps({ title: String, wide: Boolean, persistent: Boolean })
 const emit = defineEmits(["close"])
 
+const modalEl = ref(null)
+let prevFocus = null
+
 function dismiss() {
 	if (!props.persistent) emit("close")
 }
-const onKey = (e) => e.key === "Escape" && dismiss()
-onMounted(() => document.addEventListener("keydown", onKey))
-onUnmounted(() => document.removeEventListener("keydown", onKey))
+function onKey(e) {
+	if (e.key === "Escape" && !e.defaultPrevented) return dismiss()
+	if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !e.defaultPrevented) {
+		const btn = modalEl.value?.querySelector(".modal-foot .k-btn--primary:not(:disabled), [type='submit']:not(:disabled)")
+		if (btn) {
+			e.preventDefault()
+			btn.click()
+		}
+	}
+}
+onMounted(async () => {
+	prevFocus = document.activeElement
+	document.addEventListener("keydown", onKey)
+	await nextTick()
+	if (modalEl.value && !modalEl.value.contains(document.activeElement)) {
+		const first = modalEl.value.querySelector(".modal-body input:not([disabled]):not([type='hidden']):not([type='file']), .modal-body textarea:not([disabled]), .modal-body select:not([disabled])")
+		first?.focus?.()
+	}
+})
+onUnmounted(() => {
+	document.removeEventListener("keydown", onKey)
+	if (prevFocus && typeof prevFocus.focus === "function" && document.contains(prevFocus)) {
+		prevFocus.focus()
+	}
+})
 </script>
 
 <template>
 	<div class="overlay" @click.self="dismiss">
-		<div class="modal" :class="{ wide }">
+		<div ref="modalEl" class="modal" :class="{ wide }" role="dialog" aria-modal="true">
 			<header class="modal-head">
 				<h3>{{ title }}</h3>
 				<IconButton icon="x" label="Закрыть" size="sm" @click="emit('close')" />
@@ -31,7 +56,8 @@ onUnmounted(() => document.removeEventListener("keydown", onKey))
 .overlay {
 	position: fixed;
 	inset: 0;
-	background: rgba(0, 0, 0, 0.55);
+	background: linear-gradient(to bottom, rgba(14, 16, 22, 0.42) 0%, rgba(10, 12, 18, 0.68) 100%);
+	backdrop-filter: blur(5px);
 	display: flex;
 	align-items: center;
 	justify-content: center;

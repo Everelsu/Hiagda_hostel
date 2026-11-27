@@ -35,8 +35,23 @@ const tTo = ref("")
 const d = (v) => new Date(`${v}T00:00:00`)
 const show = (v) => (v ? v.split("-").reverse().join(".") : "")
 const shortDate = (v, year) => d(v).toLocaleDateString("ru-RU", { day: "numeric", month: "short", ...(year ? { year: "numeric" } : {}) })
-const count = computed(() => (from.value && to.value ? nightsBetween(from.value, to.value) + (props.nights ? 0 : 1) : 0))
-const countText = computed(() => (props.nights ? `${count.value} ${nightsWord(count.value)}` : `${count.value} ${count.value % 10 === 1 && count.value % 100 !== 11 ? "день" : [2, 3, 4].includes(count.value % 10) && ![12, 13, 14].includes(count.value % 100) ? "дня" : "дней"}`))
+const countFor = (a, b) => (a && b ? nightsBetween(a, b) + (props.nights ? 0 : 1) : 0)
+const formatCount = (n) => (props.nights ? `${n} ${nightsWord(n)}` : `${n} ${n % 10 === 1 && n % 100 !== 11 ? "день" : [2, 3, 4].includes(n % 10) && ![12, 13, 14].includes(n % 100) ? "дня" : "дней"}`)
+const count = computed(() => countFor(from.value, to.value))
+const countText = computed(() => formatCount(count.value))
+const previewRange = computed(() => {
+	if (anchor.value && hover.value) return [anchor.value, hover.value].sort()
+	if (anchor.value) return [anchor.value, anchor.value]
+	return []
+})
+const footCount = computed(() => {
+	if (previewRange.value.length === 2) {
+		const [a, b] = previewRange.value
+		return props.nights && a === b ? 1 : countFor(a, b)
+	}
+	return count.value
+})
+const footCountText = computed(() => formatCount(footCount.value))
 const label = computed(() => {
 	if (!from.value || !to.value) return "Выберите период"
 	const sameYear = from.value.slice(0, 4) === to.value.slice(0, 4)
@@ -56,12 +71,10 @@ const months = computed(() => {
 		{ y: b.getFullYear(), m: b.getMonth(), cells: monthGrid(b.getFullYear(), b.getMonth()) },
 	]
 })
-// Что подсвечивать: во время выбора — от якоря до курсора, иначе текущий период
+// Что подсвечивать: во время выбора — от якоря до курсора, иначе текущий период (заезд — выезд включительно)
 const span = computed(() => {
-	if (anchor.value && hover.value) return [anchor.value, hover.value].sort()
-	if (anchor.value) return [anchor.value, anchor.value]
-	const end = props.nights && to.value ? addDays(to.value, -1) : to.value
-	return from.value && end ? [from.value, end] : []
+	if (previewRange.value.length === 2) return previewRange.value
+	return from.value && to.value ? [from.value, to.value] : []
 })
 const t = todayStr()
 function cls(v, m) {
@@ -117,17 +130,31 @@ function onKey(e) {
 	if (e.key === "Escape") {
 		e.preventDefault()
 		close()
+	} else if (e.key === "PageUp") {
+		e.preventDefault()
+		shift(-1)
+	} else if (e.key === "PageDown") {
+		e.preventDefault()
+		shift(1)
 	}
 }
 
 function commit(a, b) {
 	;[a, b] = [a, b].sort()
-	// В режиме ночей выделенный последний день — последняя ночь, выезд на следующий день
-	const end = props.nights ? addDays(b, 1) : b
+	// В режиме ночей второй клик — это день выезда; при двойном клике по одному дню ставим 1 ночь
+	const end = props.nights && a === b ? addDays(b, 1) : b
 	from.value = a
 	to.value = end
 	emit("change", { from: a, to: end })
 	close()
+}
+
+function syncPreviewInputs() {
+	if (previewRange.value.length === 2) {
+		const [a, b] = previewRange.value
+		tFrom.value = show(a)
+		tTo.value = show(props.nights && a === b ? addDays(b, 1) : b)
+	}
 }
 
 // Протяжка: нажали на дне — якорь, отпустили на другом — готово.
@@ -139,10 +166,14 @@ function down(v, e) {
 	anchor.value = v
 	hover.value = v
 	dragging.value = true
+	syncPreviewInputs()
 	document.addEventListener("pointerup", up, { once: true })
 }
 function enter(v) {
-	if (anchor.value) hover.value = v
+	if (anchor.value) {
+		hover.value = v
+		syncPreviewInputs()
+	}
 }
 function up() {
 	dragging.value = false
@@ -166,14 +197,16 @@ function parse(s) {
 	const x = new Date(y, +m[2] - 1, +m[1])
 	return x.getMonth() === +m[2] - 1 ? ymd(x) : null
 }
-function typed() {
+function typed(closeAfter = true) {
 	const a = parse(tFrom.value)
 	const b = parse(tTo.value)
 	if (!a || !b || b < a || (props.nights && b === a)) return
-	from.value = a
-	to.value = b
-	emit("change", { from: a, to: b })
-	close()
+	if (a !== from.value || b !== to.value) {
+		from.value = a
+		to.value = b
+		emit("change", { from: a, to: b })
+	}
+	if (closeAfter) close()
 }
 </script>
 
@@ -191,12 +224,12 @@ function typed() {
 					<div class="k-range__inputs">
 						<label>
 							<span>{{ nights ? "Заезд" : "С" }}</span>
-							<input v-model="tFrom" placeholder="дд.мм.гггг" inputmode="numeric" @keydown.enter="typed" />
+							<input v-model="tFrom" placeholder="дд.мм.гггг" inputmode="numeric" @keydown.enter="typed(true)" @blur="typed(false)" />
 						</label>
 						<Icon name="arrow-right" class="muted" />
 						<label>
 							<span>{{ nights ? "Выезд" : "По" }}</span>
-							<input v-model="tTo" placeholder="дд.мм.гггг" inputmode="numeric" @keydown.enter="typed" />
+							<input v-model="tTo" placeholder="дд.мм.гггг" inputmode="numeric" @keydown.enter="typed(true)" @blur="typed(false)" />
 						</label>
 						<span class="k-range__hint">{{ anchor ? "выберите второй день" : "протяните мышью по дням" }}</span>
 					</div>
@@ -232,7 +265,7 @@ function typed() {
 						<span class="muted">{{ nights ? "Ночей от заезда:" : "Дней:" }}</span>
 						<button v-for="n in presets" :key="n" type="button" class="k-range__chip" :class="{ on: count === n }" @click="preset(n)">{{ n }}</button>
 						<span class="k-range__grow" />
-						<span v-if="count > 0" class="k-range__sum">{{ countText }}</span>
+						<span v-if="footCount > 0" class="k-range__sum">{{ footCountText }}</span>
 					</div>
 				</div>
 			</Transition>
