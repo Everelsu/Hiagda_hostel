@@ -25,7 +25,9 @@ export async function api(path, opts = {}) {
 	}
 	if (!res.ok) {
 		const body = await res.json().catch(() => ({}))
-		throw new Error(body.error || "Ошибка запроса")
+		const err = new Error(body.error || "Ошибка запроса")
+		if (body.errors) err.errors = body.errors
+		throw err
 	}
 	const ct = res.headers.get("content-type") || ""
 	return ct.includes("application/json") ? res.json() : res
@@ -57,6 +59,7 @@ export async function download(path) {
 export const get = (p) => api(p)
 export const post = (p, body) => api(p, { method: "POST", body: JSON.stringify(body) })
 export const put = (p, body) => api(p, { method: "PUT", body: JSON.stringify(body) })
+export const patch = (p, body) => api(p, { method: "PATCH", body: JSON.stringify(body) })
 export const del = (p) => api(p, { method: "DELETE" })
 
 // Фото с телефона (3–8 МБ) ужимаем прямо в браузере: длинная сторона до maxSide,

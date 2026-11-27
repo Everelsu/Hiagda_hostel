@@ -39,6 +39,9 @@ const addDays = (date, n) => {
 }
 // Период брони полуоткрытый: ночи с date_from по date_to − 1. В день выезда место уже свободно.
 const nights = (from, to) => Math.round((new Date(`${to}T00:00:00`) - new Date(`${from}T00:00:00`)) / 86400000)
+// Естественная сортировка номеров комнат: 1, 2, 10, 101, 101А, 109, 110… (без переполнения bigint)
+const roomNumOrder = (col = "r.number") =>
+	`CASE WHEN ${col} ~ '^\\d{1,18}($|\\D)' THEN substring(${col} FROM '^\\d+')::bigint END NULLS LAST, ${col}`
 
 const STAGES = ["expected", "checked_in", "checked_out", "cancelled"]
 const STAGE_TRANSITIONS = {
@@ -722,7 +725,7 @@ api.get("/me/plan", async (req, res) => {
 		.prepare(
 			`SELECT id, number, floor, capacity, plan_x, plan_y, plan_w, plan_h, plan_cells
 			 FROM rooms WHERE hotel_id = ? AND COALESCE(floor, 1) = ? AND plan_x IS NOT NULL
-			 ORDER BY number`,
+			 ORDER BY ${roomNumOrder("number")}`,
 		)
 		.all(pl.hotel_id, floor)
 	const shapes = await db
@@ -1001,8 +1004,8 @@ api.get("/movements", async (req, res) => {
 		LEFT JOIN residents r ON r.id = p.resident_id`
 	res.json({
 		date,
-		arrivals: await db.prepare(`${base} WHERE p.date_from = ? AND p.stage <> 'cancelled' ORDER BY h.name, rm.number`).all(date),
-		departures: await db.prepare(`${base} WHERE p.date_to = ? AND p.stage <> 'cancelled' ORDER BY h.name, rm.number`).all(date),
+		arrivals: await db.prepare(`${base} WHERE p.date_from = ? AND p.stage <> 'cancelled' ORDER BY h.name, ${roomNumOrder("rm.number")}`).all(date),
+		departures: await db.prepare(`${base} WHERE p.date_to = ? AND p.stage <> 'cancelled' ORDER BY h.name, ${roomNumOrder("rm.number")}`).all(date),
 	})
 })
 
@@ -1109,8 +1112,8 @@ api.get("/dashboard", async (_req, res) => {
 		rm.number AS room_number, h.name AS hotel_name, b.label AS bed_label
 		FROM placements p JOIN beds b ON b.id = p.bed_id JOIN rooms rm ON rm.id = b.room_id
 		JOIN hotels h ON h.id = rm.hotel_id LEFT JOIN residents r ON r.id = p.resident_id`
-	const arrivals = await db.prepare(`${moveBase} WHERE p.date_from = ? AND p.stage = 'expected' ORDER BY h.name, rm.number, p.id LIMIT 6`).all(today)
-	const departures = await db.prepare(`${moveBase} WHERE p.date_to = ? AND p.stage = 'checked_in' ORDER BY h.name, rm.number, p.id LIMIT 6`).all(today)
+	const arrivals = await db.prepare(`${moveBase} WHERE p.date_from = ? AND p.stage = 'expected' ORDER BY h.name, ${roomNumOrder("rm.number")}, p.id LIMIT 6`).all(today)
+	const departures = await db.prepare(`${moveBase} WHERE p.date_to = ? AND p.stage = 'checked_in' ORDER BY h.name, ${roomNumOrder("rm.number")}, p.id LIMIT 6`).all(today)
 	const overdue = await db.prepare(`${moveBase} WHERE p.stage = 'checked_in' AND p.date_to < ? ORDER BY p.date_to, p.id LIMIT 6`).all(today)
 	const noshow = await db.prepare(`${moveBase} WHERE p.stage = 'expected' AND p.date_from < ? ORDER BY p.date_from, p.id LIMIT 6`).all(today)
 	const repair = (await db.prepare("SELECT COUNT(DISTINCT room_id) c FROM room_blocks WHERE date_from <= ? AND date_to >= ?").get(today, today)).c
@@ -1234,7 +1237,7 @@ api.get("/plan", async (req, res) => {
 			FROM rooms r
 			LEFT JOIN room_classes c ON c.id = r.class_id
 			WHERE r.hotel_id = ? 
-			ORDER BY r.floor, r.number
+			ORDER BY r.floor NULLS LAST, ${roomNumOrder("r.number")}
 		`).all(req.query.hotel_id);
 
 		const bedStmt = db.prepare("SELECT * FROM beds WHERE room_id = ? ORDER BY id")
@@ -1736,7 +1739,7 @@ api.get("/rooms", async (req, res) => {
 			 FROM rooms r
 			 JOIN hotels h ON h.id = r.hotel_id
 			 LEFT JOIN room_classes c ON c.id = r.class_id
-			 ${where} ORDER BY r.floor, r.number`,
+			 ${where} ORDER BY h.name, r.floor NULLS LAST, ${roomNumOrder("r.number")}`,
 		)
 		.all(...args)
 	const ids = rooms.map((room) => room.id)
@@ -1750,6 +1753,161 @@ api.get("/rooms", async (req, res) => {
 	for (const a of amenities.rows) byId.get(a.room_id).amenity_ids.push(a.amenity_id)
 	for (const im of images.rows) byId.get(im.owner_id).images.push({ id: im.id, url: im.url })
 	res.json(rooms)
+})
+
+api.patch("/rooms/bulk", requireRole("editor"), async (req, res) => {
+	const updates = Array.isArray(req.body?.updates) ? req.body.updates : []
+	const creates = Array.isArray(req.body?.creates) ? req.body.creates : []
+	const deletes = Array.isArray(req.body?.deletes) ? req.body.deletes.map(Number).filter(Boolean) : []
+	const errors = {}
+	const today = todayStr()
+
+	for (const u of updates) {
+		const id = Number(u.id)
+		const num = String(u.number ?? "").trim()
+		if (!id) continue
+		if (!num) {
+			errors[id] = "Укажите номер комнаты"
+			continue
+		}
+		const cap = Math.max(1, parseInt(u.capacity, 10) || 1)
+		const beds = await db.prepare("SELECT * FROM beds WHERE room_id = ? ORDER BY id").all(id)
+		const extra = beds.length > cap ? beds.slice(cap) : []
+		if (extra.length) {
+			const cnt = db.prepare("SELECT COUNT(*) c FROM placements WHERE bed_id = ? AND stage <> 'cancelled'")
+			const busy = []
+			for (const b of extra) {
+				if ((await cnt.get(b.id)).c > 0) busy.push(b.label)
+			}
+			if (busy.length) {
+				errors[id] = `Нельзя уменьшить вместимость: на местах «${busy.join("», «")}» есть брони`
+			}
+		}
+	}
+	for (const c of creates) {
+		const key = c._tmpId || c.id || "new"
+		if (!c.hotel_id) errors[key] = "Выберите гостиницу"
+		else if (!String(c.number ?? "").trim()) errors[key] = "Укажите номер комнаты"
+	}
+	for (const id of deletes) {
+		const active = (
+			await db
+				.prepare(
+					`SELECT COUNT(*) c FROM placements p JOIN beds b ON b.id = p.bed_id
+					 WHERE b.room_id = ? AND p.stage <> 'cancelled' AND p.date_to >= ?`,
+				)
+				.get(id, today)
+		).c
+		if (active) errors[id] = `В номере есть действующие или будущие брони (${active})`
+	}
+	if (Object.keys(errors).length) {
+		return res.status(409).json({ error: "Часть строк не прошла проверку — исправьте подсвеченные ошибки", errors })
+	}
+
+	await db.tx(async (t) => {
+		for (const u of updates) {
+			const id = Number(u.id)
+			if (!id || deletes.includes(id)) continue
+			const cur = await t.prepare("SELECT * FROM rooms WHERE id = ?").get(id)
+			if (!cur) continue
+			const cap = Math.max(1, parseInt(u.capacity, 10) || 1)
+			const floor = u.floor === "" || u.floor == null ? null : parseInt(u.floor, 10)
+			await t
+				.prepare("UPDATE rooms SET class_id=?, number=?, floor=?, capacity=?, description=? WHERE id=?")
+				.run(
+					u.class_id !== undefined ? u.class_id || null : cur.class_id,
+					String(u.number).trim(),
+					Number.isFinite(floor) ? floor : null,
+					cap,
+					u.description !== undefined ? u.description || null : cur.description,
+					id,
+				)
+			const beds = await t.prepare("SELECT * FROM beds WHERE room_id = ? ORDER BY id").all(id)
+			if (beds.length < cap) {
+				const ins = t.prepare("INSERT INTO beds (room_id, label) VALUES (?,?)")
+				for (let i = beds.length + 1; i <= cap; i++) await ins.run(id, `Место ${i}`)
+			} else if (beds.length > cap) {
+				const delBed = t.prepare("DELETE FROM beds WHERE id = ?")
+				for (const b of beds.slice(cap)) await delBed.run(b.id)
+			}
+			if (Array.isArray(u.amenity_ids)) {
+				await t.prepare("DELETE FROM room_amenities WHERE room_id = ?").run(id)
+				const insA = t.prepare("INSERT INTO room_amenities (room_id, amenity_id) VALUES (?,?) ON CONFLICT DO NOTHING")
+				for (const aid of u.amenity_ids) await insA.run(id, Number(aid))
+			}
+		}
+		for (const c of creates) {
+			const cap = Math.max(1, parseInt(c.capacity, 10) || 1)
+			const floor = c.floor === "" || c.floor == null ? null : parseInt(c.floor, 10)
+			const info = await t
+				.prepare("INSERT INTO rooms (hotel_id, class_id, number, floor, capacity, description) VALUES (?,?,?,?,?,?)")
+				.run(Number(c.hotel_id), c.class_id || null, String(c.number).trim(), Number.isFinite(floor) ? floor : null, cap, c.description || null)
+			const roomId = info.lastInsertRowid
+			const insBed = t.prepare("INSERT INTO beds (room_id, label) VALUES (?,?)")
+			for (let i = 1; i <= cap; i++) await insBed.run(roomId, `Место ${i}`)
+			if (Array.isArray(c.amenity_ids) && c.amenity_ids.length) {
+				const insA = t.prepare("INSERT INTO room_amenities (room_id, amenity_id) VALUES (?,?) ON CONFLICT DO NOTHING")
+				for (const aid of c.amenity_ids) await insA.run(roomId, Number(aid))
+			}
+		}
+		for (const id of deletes) {
+			await t.prepare("DELETE FROM images WHERE owner_type = 'room' AND owner_id = ?").run(id)
+			await t.prepare("DELETE FROM rooms WHERE id = ?").run(id)
+		}
+	})
+	res.json({ ok: true, updated: updates.length, created: creates.length, deleted: deletes.length })
+})
+
+api.get("/export/rooms", async (req, res) => {
+	const filters = []
+	const args = []
+	if (req.query.hotel_id) {
+		filters.push("r.hotel_id = ?")
+		args.push(req.query.hotel_id)
+	}
+	const where = filters.length ? `WHERE ${filters.join(" AND ")}` : ""
+	const rooms = await db
+		.prepare(
+			`SELECT r.*, h.name AS hotel_name
+			 FROM rooms r JOIN hotels h ON h.id = r.hotel_id
+			 ${where} ORDER BY h.name, r.floor NULLS LAST, ${roomNumOrder("r.number")}`,
+		)
+		.all(...args)
+	const ids = rooms.map((r) => r.id)
+	const amRes = ids.length
+		? await db.query(
+				"SELECT ra.room_id, a.name FROM room_amenities ra JOIN amenities a ON a.id = ra.amenity_id WHERE ra.room_id = ANY($1::int[]) ORDER BY a.name",
+				[ids],
+			)
+		: { rows: [] }
+	const amByRoom = new Map()
+	for (const row of amRes.rows) {
+		if (!amByRoom.has(row.room_id)) amByRoom.set(row.room_id, [])
+		amByRoom.get(row.room_id).push(row.name)
+	}
+	const wb = new ExcelJS.Workbook()
+	const ws = wb.addWorksheet("Номера", { views: [{ state: "frozen", ySplit: 1 }] })
+	ws.columns = [
+		{ header: "Номер", key: "number", width: 12 },
+		{ header: "Гостиница", key: "hotel", width: 24 },
+		{ header: "Этаж", key: "floor", width: 10 },
+		{ header: "Мест", key: "capacity", width: 10 },
+		{ header: "Описание", key: "description", width: 42 },
+		{ header: "Удобства", key: "amenities", width: 36 },
+	]
+	for (const r of rooms) {
+		ws.addRow({
+			number: r.number,
+			hotel: r.hotel_name,
+			floor: r.floor ?? "",
+			capacity: r.capacity,
+			description: r.description || "",
+			amenities: (amByRoom.get(r.id) || []).join(", "),
+		})
+	}
+	ws.getRow(1).font = { bold: true }
+	ws.autoFilter = "A1:F1"
+	await sendWorkbook(res, wb, "Номера")
 })
 
 api.post("/rooms", requireRole("editor"), async (req, res) => {
@@ -1859,7 +2017,7 @@ api.get("/availability", async (req, res) => {
 				SELECT 1 FROM room_blocks rb WHERE rb.room_id = rm.id AND rb.date_from < ? AND rb.date_to >= ?
 			 )
 			 ${where}
-			 ORDER BY h.name, rm.floor, rm.number, b.id`,
+			 ORDER BY h.name, rm.floor NULLS LAST, ${roomNumOrder("rm.number")}, b.id`,
 		)
 		.all(to, from, to, from, ...args)
 	const roomsMap = new Map()
@@ -1988,6 +2146,70 @@ api.put("/residents/:id", requireRole("editor"), async (req, res) => {
 	await db.prepare("UPDATE users SET full_name = ? WHERE resident_id = ? AND role = 'viewer'").run(nextName, req.params.id)
 	res.json({ ok: true })
 })
+
+api.patch("/residents/bulk", requireRole("editor"), async (req, res) => {
+	const updates = Array.isArray(req.body?.updates) ? req.body.updates : []
+	const creates = Array.isArray(req.body?.creates) ? req.body.creates : []
+	const deletes = Array.isArray(req.body?.deletes) ? req.body.deletes.map(Number).filter(Boolean) : []
+	const errors = {}
+
+	for (const u of updates) {
+		const id = Number(u.id)
+		if (!id) continue
+		if (!String(u.full_name ?? "").trim()) errors[id] = "Укажите ФИО"
+	}
+	for (const c of creates) {
+		const key = c._tmpId || c.id || "new"
+		if (!String(c.full_name ?? "").trim()) errors[key] = "Укажите ФИО"
+	}
+	if (Object.keys(errors).length) {
+		return res.status(400).json({ error: "Часть строк не заполнена — проверьте подсветку", errors })
+	}
+
+	await db.tx(async (t) => {
+		for (const u of updates) {
+			const id = Number(u.id)
+			if (!id || deletes.includes(id)) continue
+			const cur = await t.prepare("SELECT * FROM residents WHERE id = ?").get(id)
+			if (!cur) continue
+			const nextName = String(u.full_name).trim()
+			await t
+				.prepare("UPDATE residents SET full_name=?, tab_number=?, company=?, department=?, position=?, phone=?, note=? WHERE id=?")
+				.run(
+					nextName,
+					u.tab_number !== undefined ? u.tab_number || null : cur.tab_number,
+					u.company !== undefined ? u.company || null : cur.company,
+					u.department !== undefined ? u.department || null : cur.department,
+					u.position !== undefined ? u.position || null : cur.position,
+					u.phone !== undefined ? u.phone || null : cur.phone,
+					u.note !== undefined ? u.note || null : cur.note,
+					id,
+				)
+			await t.prepare("UPDATE users SET full_name = ? WHERE resident_id = ? AND role = 'viewer'").run(nextName, id)
+		}
+		for (const c of creates) {
+			await t
+				.prepare("INSERT INTO residents (full_name, tab_number, company, department, position, phone, note) VALUES (?,?,?,?,?,?,?)")
+				.run(
+					String(c.full_name).trim(),
+					c.tab_number || null,
+					c.company || null,
+					c.department || null,
+					c.position || null,
+					c.phone || null,
+					c.note || null,
+				)
+		}
+		for (const id of deletes) {
+			const users = await t.prepare("SELECT id FROM users WHERE resident_id = ? AND role = 'viewer'").all(id)
+			await t.prepare("DELETE FROM users WHERE resident_id = ? AND role = 'viewer'").run(id)
+			for (const user of users) realtime?.disconnectUser(user.id)
+			await t.prepare("DELETE FROM reviews WHERE resident_id = ?").run(id)
+			await t.prepare("DELETE FROM residents WHERE id = ?").run(id)
+		}
+	})
+	res.json({ ok: true, updated: updates.length, created: creates.length, deleted: deletes.length })
+})
 // Снять неподходящее фото профиля (сам вахтовик потом может поставить другое)
 api.delete("/residents/:id/photo", requireRole("editor"), async (req, res) => {
 	await db.prepare("UPDATE residents SET photo = NULL WHERE id = ?").run(req.params.id)
@@ -2034,7 +2256,7 @@ api.get("/rack", async (req, res) => {
 		.prepare(
 			`SELECT r.id, r.number, r.floor, c.name AS class_name
 			 FROM rooms r LEFT JOIN room_classes c ON c.id = r.class_id
-			 WHERE r.hotel_id = ? ORDER BY r.floor, r.number`,
+			 WHERE r.hotel_id = ? ORDER BY r.floor NULLS LAST, ${roomNumOrder("r.number")}`,
 		)
 		.all(hotel_id)
 	// Места всех номеров одним запросом: запрос на каждый номер в доме на сотни мест
@@ -2516,6 +2738,27 @@ api.delete("/issues/:id", requireRole("editor"), async (req, res) => {
 	const mates = await roomUserIds(issue.room_id)
 	broadcast("issues:changed", { issueId: Number(req.params.id), deleted: true }, (user) => STAFF_ROLES.has(user.role) || user.id === issue.user_id || mates.includes(user.id))
 	res.json({ ok: true })
+})
+
+api.patch("/issues/bulk", requireRepair, async (req, res) => {
+	const ids = Array.isArray(req.body?.ids) ? [...new Set(req.body.ids.map(Number).filter(Boolean))] : []
+	const action = req.body?.action
+	const status = req.body?.status
+	if (!ids.length) return res.status(400).json({ error: "Выберите хотя бы одну заявку" })
+
+	if (action === "delete") {
+		if (!["editor", "admin"].includes(req.user.role)) return res.status(403).json({ error: "Удалять заявки могут только редакторы и администраторы" })
+		await db.query("DELETE FROM room_issues WHERE id = ANY($1::int[])", [ids])
+		broadcastToStaff("issues:changed", { bulk: true, deleted: true })
+		return res.json({ ok: true, count: ids.length })
+	}
+
+	if (!ISSUE_STATUSES.includes(status)) {
+		return res.status(400).json({ error: `Недопустимый статус заявки. Допустимые: ${ISSUE_STATUSES.join(", ")}` })
+	}
+	await db.query("UPDATE room_issues SET status = $1 WHERE id = ANY($2::int[])", [status, ids])
+	broadcastToStaff("issues:changed", { bulk: true, status })
+	res.json({ ok: true, count: ids.length })
 })
 
 // Имя файла по-русски: в заголовке допустим только ASCII, поэтому кириллицу
