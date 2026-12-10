@@ -19,6 +19,7 @@ const canAdmin = auth.can("admin")
 const tab = ref("statuses")
 const statuses = ref([])
 const amenities = ref([])
+const rotations = ref([])
 const loading = ref(true)
 
 const iconQuery = ref("")
@@ -80,11 +81,12 @@ const systemStatuses = computed(() => statuses.value.filter((s) => s.kind === "s
 const tabs = computed(() => [
 	{ value: "statuses", label: "Статусы брони", icon: "tag", count: bookingStatuses.value.length },
 	{ value: "amenities", label: "Удобства", icon: "armchair", count: amenities.value.length },
+	{ value: "rotations", label: "Вахты", icon: "users", count: rotations.value.length },
 ])
-const ADD_LABEL = { statuses: "Статус", amenities: "Удобство" }
+const ADD_LABEL = { statuses: "Статус", amenities: "Удобство", rotations: "Вахту" }
 
 async function reload() {
-	;[statuses.value, amenities.value] = await Promise.all([api("/statuses"), api("/amenities")])
+	;[statuses.value, amenities.value, rotations.value] = await Promise.all([api("/statuses"), api("/amenities"), api("/rotations")])
 }
 onMounted(async () => {
 	try {
@@ -118,15 +120,18 @@ async function openForm(kind, item = null) {
 		iconQuery.value = ""
 		form.value = { kind, id: item?.id, name: item?.name || "", icon: item?.icon || "dot", scope: item?.scope || "room" }
 	}
+	if (kind === "rotation") {
+		form.value = { kind, id: item?.id, name: item?.name || "", color: item?.color || PRESET_COLORS[1], sort: item?.sort ?? rotations.value.length + 1 }
+	}
 	await nextTick()
 	nameEl.value?.focus()
 }
-const openAdd = () => openForm({ statuses: "status", amenities: "amenity" }[tab.value])
+const openAdd = () => openForm({ statuses: "status", amenities: "amenity", rotations: "rotation" }[tab.value])
 const formTitle = computed(() => {
 	const f = form.value
 	if (!f) return ""
-	const what = { status: f.system ? "состояние" : "статус брони", amenity: "удобство" }[f.kind]
-	return f.id ? `Изменить ${what}` : `Новый ${what}`.replace("Новый удобство", "Новое удобство")
+	const what = { status: f.system ? "состояние" : "статус брони", amenity: "удобство", rotation: "вахту" }[f.kind]
+	return f.id ? `Изменить ${what}` : `Новый ${what}`.replace("Новый удобство", "Новое удобство").replace("Новый вахту", "Новая вахта")
 })
 // Какие стадии уже заняты другими статусами — показываем, что привязка переедет
 const stageOwner = (stage) => bookingStatuses.value.find((s) => s.stage === stage && s.id !== form.value?.id)
@@ -149,7 +154,11 @@ async function saveForm() {
 			const body = { name, icon: f.icon, scope: f.scope }
 			f.id ? await put("/amenities/" + f.id, body) : await post("/amenities", body)
 		}
-		toast.success(f.id ? "Сохранено" : `«${name}» добавлен${f.kind === "amenity" ? "о" : ""}`)
+		if (f.kind === "rotation") {
+			const body = { name, color: f.color, sort: f.sort }
+			f.id ? await put("/rotations/" + f.id, body) : await post("/rotations", body)
+		}
+		toast.success(f.id ? "Сохранено" : `«${name}» добавлен${f.kind === "amenity" ? "о" : f.kind === "rotation" ? "а" : ""}`)
 		form.value = null
 		await reload()
 	} catch (e) {
@@ -220,7 +229,7 @@ async function remove(item, path, what) {
 		</template>
 
 		<!-- УДОБСТВА -->
-		<template v-else>
+		<template v-else-if="tab === 'amenities'">
 			<Admonition type="info" icon="armchair">Удобства отмечаются в номере и в доме. Вахтовик видит их у себя и нажимает на сломанное, чтобы подать заявку.</Admonition>
 			<div class="row wrap" style="gap: var(--gap-sm); align-items: center">
 				<Input v-model="amenityQuery" clearable placeholder="Поиск…" style="max-width: 18rem" />
@@ -237,6 +246,24 @@ async function remove(item, path, what) {
 				</button>
 			</div>
 			<EmptyState v-if="!loading && !visibleAmenities.length" icon="armchair" title="Удобств не найдено" text="Измените поиск или фильтр" />
+		</template>
+
+		<!-- ВАХТЫ -->
+		<template v-else>
+			<Admonition type="info" icon="users">
+				Вахты позволяют группировать вахтовиков (например, «Вахта 1», «Вахта 2», «Подрядчики») для фильтрации в Профилях, импорта из Excel и быстрого массового заселения.
+			</Admonition>
+			<div class="tiles">
+				<button v-for="(rt, i) in rotations" :key="rt.id" type="button" class="tile k-rise k-lift" :style="{ '--i': i }" :disabled="!canEdit" @click="openForm('rotation', rt)">
+					<span class="swatch" :style="{ background: rt.color }" />
+					<span class="tile__body">
+						<span class="tile__name">{{ rt.name }}</span>
+						<span class="tile__sub">{{ fmtNum(rt.residents_count) }} вахтовиков</span>
+					</span>
+					<Icon v-if="canEdit" name="pencil" class="tile__edit" />
+				</button>
+			</div>
+			<EmptyState v-if="!loading && !rotations.length" icon="users" title="Вахт пока нет" text="Нажмите «+ Вахту», чтобы добавить первую." />
 		</template>
 
 		<!-- Окно добавления / правки -->
@@ -299,6 +326,12 @@ async function remove(item, path, what) {
 					</Field>
 				</template>
 
+				<template v-if="form.kind === 'rotation'">
+					<Field label="Цвет метки">
+						<ColorPicker v-model="form.color" :presets="PRESET_COLORS" />
+					</Field>
+				</template>
+
 				<p v-if="formError && formError !== 'Введите название'" class="err"><Icon name="alert-triangle" /> {{ formError }}</p>
 				<button type="submit" hidden />
 			</form>
@@ -308,9 +341,9 @@ async function remove(item, path, what) {
 					variant="danger"
 					icon="trash"
 					@click="remove(
-						{ status: statuses, amenity: amenities }[form.kind].find((x) => x.id === form.id),
-						{ status: '/statuses/', amenity: '/amenities/' }[form.kind],
-						{ status: 'Статус', amenity: 'Удобство' }[form.kind],
+						{ status: statuses, amenity: amenities, rotation: rotations }[form.kind].find((x) => x.id === form.id),
+						{ status: '/statuses/', amenity: '/amenities/', rotation: '/rotations/' }[form.kind],
+						{ status: 'Статус', amenity: 'Удобство', rotation: 'Вахта' }[form.kind],
 					)"
 				>
 					Удалить

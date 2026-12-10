@@ -2,9 +2,16 @@
 // Бронирование: календарь броней и поиск свободных мест в одном разделе (переключение вкладками).
 import { ref, watch } from "vue"
 import { useRoute, useRouter } from "vue-router"
-import { Tabs, PageHeader } from "@/ui"
+import { Tabs, PageHeader, Button } from "@/ui"
+import { useAuthStore } from "@/stores/auth"
 import Rack from "@/pages/staff/Rack.vue"
 import Availability from "@/pages/staff/Availability.vue"
+import BulkPlacementModal from "@/components/BulkPlacementModal.vue"
+
+const auth = useAuthStore()
+const canEdit = auth.can("editor")
+const showBulkPlace = ref(false)
+const rackKey = ref(0)
 
 const route = useRoute()
 const router = useRouter()
@@ -34,9 +41,14 @@ watch(tab, (v) => {
 					? 'Строка — спальное место, столбец — сутки. Протяните по пустым клеткам, чтобы заселить'
 					: 'Места, свободные все ночи периода, — чтобы сразу заселить вахту'
 			"
-		/>
+		>
+			<template v-if="canEdit" #actions>
+				<Button variant="primary" icon="users" @click="showBulkPlace = true">Массовое заселение</Button>
+			</template>
+		</PageHeader>
 		<Tabs v-model="tab" :options="options" />
-		<Rack v-if="tab === 'calendar'" />
+		<Rack v-if="tab === 'calendar'" :key="rackKey" />
 		<Availability v-else />
+		<BulkPlacementModal v-if="showBulkPlace" @close="showBulkPlace = false" @saved="showBulkPlace = false; rackKey++" />
 	</div>
 </template>

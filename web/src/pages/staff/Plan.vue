@@ -347,6 +347,24 @@ function removeShape(s) {
 	dirty.value = true
 	selectedId.value = null
 }
+async function clearFloorPlan() {
+	if (!placed.value.length && !floorShapes.value.length) return
+	const ok = await confirm({
+		title: `Очистить план ${floor.value} этажа?`,
+		message: `Все размещённые номера (${placed.value.length}) вернутся в список справа, а коридоры и помещения (${floorShapes.value.length}) будут удалены со схемы. Сами номера и брони не затронутся.`,
+		danger: true,
+		confirmLabel: "Очистить план",
+	})
+	if (!ok) return
+	for (const r of floorRooms.value) {
+		Object.assign(r, { plan_x: null, plan_y: null, plan_w: null, plan_h: null, plan_cells: null })
+	}
+	shapes.value = shapes.value.filter((s) => s.floor !== floor.value)
+	selectedId.value = null
+	carving.value = false
+	dirty.value = true
+	toast.success("План очищен — нажмите «Сохранить» или расставьте заново")
+}
 const selectedShape = computed(() => {
 	const id = String(selectedId.value || "")
 	return id.startsWith("shape-") ? shapes.value.find((s) => "shape-" + s.id === id) || null : null
@@ -531,6 +549,7 @@ function openBed(bed) {
 						<Icon name="upload" size="0.8rem" /> импорт
 					</label>
 					<button type="button" class="addchip" :disabled="!placed.length && !floorShapes.length" @click="exportPlan"><Icon name="download" size="0.8rem" /> экспорт</button>
+					<button v-if="placed.length || floorShapes.length" type="button" class="addchip danger" @click="clearFloorPlan"><Icon name="trash" size="0.8rem" /> очистить план</button>
 				</div>
 				<div v-if="selectedShape" class="ed-row sel">
 					<Field label="Подпись выбранного помещения" style="flex: 1; min-width: 180px">

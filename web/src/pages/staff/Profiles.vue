@@ -8,6 +8,7 @@ import { toast } from "@/toast"
 import { useAuthStore } from "@/stores/auth"
 import Modal from "@/components/Modal.vue"
 import ImportResidents from "@/components/ImportResidents.vue"
+import BulkPlacementModal from "@/components/BulkPlacementModal.vue"
 import {
 	PageHeader, SegmentedControl, FilterBar, Input, Button, IconButton, DataTable, GridEditor, Drawer, Tabs,
 	Field, Textarea, Select, Avatar, Chip, StatusDot, EmptyState, CopyButton, BulkDock, confirm,
@@ -37,9 +38,23 @@ const stays = ref([])
 const busy = ref(false)
 const creds = ref(null)
 
+const rotationsRaw = ref([
+	{ id: 1, name: "Вахта 1", color: "var(--color-green)" },
+	{ id: 2, name: "Вахта 2", color: "var(--color-red)" },
+])
+const rotations = computed(() => [
+	...rotationsRaw.value.map((r) => ({ value: r.id, label: r.name, color: r.color })),
+	{ value: 0, label: "Без вахты", color: "var(--color-gray)" },
+])
+const rotationById = computed(() => new Map(rotationsRaw.value.map((r) => [r.id, r])))
+const groupByRotation = ref(false)
+const rotationFilter = ref("")
+const bulkRotation = ref("")
+
 const residentColumns = [
 	{ key: "full_name", label: "ФИО", sortable: true },
 	{ key: "tab_number", label: "Таб. №", sortable: true },
+	{ key: "rotation", label: "Вахта" },
 	{ key: "department", label: "Подразделение · должность", sortable: true },
 	{ key: "stay_place", label: "Где живёт", sortable: true },
 	{ key: "account_username", label: "Кабинет" },
@@ -61,6 +76,44 @@ const resGridSaving = ref(false)
 const resGridErrors = ref({})
 const selectedResIds = ref([])
 const bulkResBusy = ref(false)
+const bulkPlaceIds = ref(null) // null = закрыто, [] = открыть с фильтром, [id,...] = выбранные
+const allBeds = ref([])
+const homeHotelId = ref("")
+const bedHotels = computed(() => {
+	const map = new Map()
+	for (const b of allBeds.value) if (!map.has(b.hotel_id)) map.set(b.hotel_id, b.hotel_name)
+	return [...map.entries()].map(([id, name]) => ({ id, name }))
+})
+const bedsInHomeHotel = computed(() => {
+	if (!homeHotelId.value) return []
+	return allBeds.value.filter((b) => String(b.hotel_id) === String(homeHotelId.value))
+})
+async function ensureBedsLoaded() {
+	if (allBeds.value.length) return
+	try {
+		allBeds.value = await api("/housing/beds")
+	} catch {}
+}
+function onHomeHotelChange() {
+	form.value.home_bed_id = null
+}
+async function assignRotation() {
+	const ids = [...selectedResIds.value]
+	if (!ids.length || bulkRotation.value === "") return
+	const rotation = Number(bulkRotation.value) || null
+	bulkResBusy.value = true
+	try {
+		const { updated } = await patch("/residents/rotation", { ids, rotation })
+		selectedResIds.value = []
+		bulkRotation.value = ""
+		await loadResidents()
+		toast.success(`Обновлено профилей: ${updated}`)
+	} catch (e) {
+		toast.error(e.message)
+	} finally {
+		bulkResBusy.value = false
+	}
+}
 async function bulkDeleteResidents() {
 	const ids = [...selectedResIds.value]
 	if (!ids.length) return
@@ -125,17 +178,29 @@ const filtered = computed(() => {
 			(!n || norm(r.full_name).includes(n) || norm(r.tab_number).includes(n)) &&
 			(!fCompany.value || r.company === fCompany.value) &&
 			(!fDept.value || r.department === fDept.value) &&
+			(rotationFilter.value === "" || (r.rotation ?? 0) === Number(rotationFilter.value)) &&
 			(fStatus.value === "all" ||
 				(fStatus.value === "living" && r.stay_place) ||
 				(fStatus.value === "away" && !r.stay_place) ||
 				(fStatus.value === "noacc" && !r.account_username)),
 	)
 })
-const filtersOn = computed(() => !!(q.value || fCompany.value || fDept.value || fStatus.value !== "all"))
+const residentGroups = computed(() => {
+	if (!groupByRotation.value || !filtered.value.length) return [{ value: "all", rows: filtered.value }]
+	return rotations.value.map(group => ({
+		...group, rows: filtered.value.filter(r => (r.rotation ?? 0) === group.value),
+	})).filter(group => group.rows.length)
+})
+watch(filtered, rows => {
+	const visible = new Set(rows.map(r => r.id))
+	selectedResIds.value = selectedResIds.value.filter(id => visible.has(id))
+})
+const filtersOn = computed(() => !!(q.value || fCompany.value || fDept.value || rotationFilter.value !== "" || fStatus.value !== "all"))
 function resetFilters() {
 	q.value = ""
 	fCompany.value = ""
 	fDept.value = ""
+	rotationFilter.value = ""
 	fStatus.value = "all"
 }
 function onImported() {
@@ -175,15 +240,29 @@ function copyText(t) {
 }
 
 function newResident() {
+	ensureBedsLoaded()
 	profile.value = { id: null, full_name: "" }
-	form.value = { full_name: "", tab_number: "", company: "", department: "", position: "", phone: "", note: "" }
+	form.value = { full_name: "", tab_number: "", company: "", department: "", position: "", phone: "", note: "", rotation: null, home_bed_id: null }
+	homeHotelId.value = ""
 	snap.value = JSON.stringify(form.value)
 	stays.value = []
 	profileTab.value = "data"
 }
 async function openProfile(r) {
+	ensureBedsLoaded()
 	profile.value = { ...r }
-	form.value = { full_name: r.full_name, tab_number: r.tab_number || "", company: r.company || "", department: r.department || "", position: r.position || "", phone: r.phone || "", note: r.note || "" }
+	form.value = {
+		full_name: r.full_name,
+		tab_number: r.tab_number || "",
+		company: r.company || "",
+		department: r.department || "",
+		position: r.position || "",
+		phone: r.phone || "",
+		note: r.note || "",
+		rotation: r.rotation || null,
+		home_bed_id: r.home_bed_id || null,
+	}
+	homeHotelId.value = r.home_hotel_id ? String(r.home_hotel_id) : ""
 	snap.value = JSON.stringify(form.value)
 	profileTab.value = "data"
 	stays.value = []
@@ -373,7 +452,8 @@ async function openFromQuery() {
 }
 watch(() => route.query.open, openFromQuery)
 onMounted(async () => {
-	await loadResidents()
+	const [, rots] = await Promise.all([loadResidents(), api("/rotations").catch(() => null)])
+	if (rots?.length) rotationsRaw.value = rots
 	openFromQuery()
 	if (canAdmin) loadStaff()
 })
@@ -387,6 +467,7 @@ const fmt = (d) => dateTime(d, { dateStyle: "medium" })
 				<template v-if="view === 'residents'">
 					<Button icon="download" @click="download('/export/residents')">Экспорт</Button>
 					<Button v-if="canEdit" icon="upload" @click="showImport = true">Импорт из Excel</Button>
+					<Button v-if="canEdit" icon="bed" @click="bulkPlaceIds = []">Массовое заселение</Button>
 					<Button v-if="canAdmin" icon="key" @click="bulkIssue">Доступ всем</Button>
 					<Button v-if="canEdit" variant="primary" icon="plus" @click="newResident">Вахтовик</Button>
 				</template>
@@ -411,6 +492,12 @@ const fmt = (d) => dateTime(d, { dateStyle: "medium" })
 					<option value="">Все подразделения</option>
 					<option v-for="d in departments" :key="d" :value="d">{{ d }}</option>
 				</Select>
+				<Select v-model="rotationFilter" style="width: auto">
+					<option value="">Все вахты</option>
+					<option v-for="group in rotations" :key="group.value" :value="group.value">{{ group.label }}</option>
+				</Select>
+				<Button v-if="resMode === 'list'" size="sm" :variant="groupByRotation ? 'primary' : 'ghost'"
+					:aria-pressed="groupByRotation" @click="groupByRotation = !groupByRotation">По вахтам</Button>
 				<SegmentedControl v-model="fStatus" :options="statusOptions" />
 				<SegmentedControl v-if="canEdit" v-model="resMode" :options="RES_MODES" />
 				<Button v-if="filtersOn" variant="ghost" size="sm" icon="x" @click="resetFilters">Сбросить</Button>
@@ -426,56 +513,69 @@ const fmt = (d) => dateTime(d, { dateStyle: "medium" })
 				@save="saveResidentsBulk"
 				@export="download('/export/residents')"
 			/>
-			<DataTable
-				v-else
-				v-model:selected="selectedResIds"
-				:selectable="canEdit"
-				:columns="residentColumns"
-				:rows="filtered"
-				:loading="loadingR"
-				:page-size="50"
-				empty-icon="users"
-				:empty-title="residents.length ? 'Никого не найдено' : 'Список пуст'"
-				:empty-text="residents.length ? 'Измените поиск или фильтры' : 'Добавьте вахтовика вручную или загрузите выгрузку из Excel'"
-				@row-click="openProfile"
-			>
-				<template #cell-full_name="{ row }">
-					<div class="row" style="gap: var(--gap-sm)">
-						<Avatar :src="row.photo" :name="row.full_name" size="2rem" />
-						<b class="contrast">{{ row.full_name }}</b>
-					</div>
-				</template>
-				<template #cell-tab_number="{ value }">
-					<span
-						v-if="value"
-						class="mono"
-						style="cursor: copy"
-						title="Нажмите, чтобы скопировать табельный №"
-						@click.stop="copyText(value)"
-					>{{ value }}</span>
-					<span v-else class="muted">—</span>
-				</template>
-				<template #cell-department="{ row }">
-					<div class="cell2">
-						<span :class="row.department ? '' : 'muted'">{{ row.department || "—" }}</span>
-						<span class="muted">{{ [row.position, row.company].filter(Boolean).join(" · ") }}</span>
-					</div>
-				</template>
-				<template #cell-stay_place="{ row }">
-					<div v-if="row.stay_place" class="cell2">
-						<span class="contrast">{{ row.stay_place }}</span>
-						<span class="muted">до {{ stayTo(row.stay_to) }}</span>
-					</div>
-					<span v-else class="muted">—</span>
-				</template>
-				<template #cell-account_username="{ row }">
-					<Chip v-if="row.account_username" :color="row.account_must_change ? 'var(--color-orange)' : 'var(--color-green)'" dot>{{ row.account_must_change ? "выдан" : "входил" }}</Chip>
-					<span v-else class="muted" style="font-size: var(--font-size-xs)">нет</span>
-				</template>
-				<template #actions="{ row }">
-					<IconButton icon="download" label="Отчёт" size="sm" @click="report(row)" />
-				</template>
-			</DataTable>
+			<template v-else>
+				<section v-for="group in residentGroups" :key="group.value" class="rotation-group">
+					<h3 v-if="group.label">
+						<Chip :color="group.color" dot>{{ group.label }} · {{ group.rows.length }}</Chip>
+					</h3>
+					<DataTable
+						v-model:selected="selectedResIds"
+						:selectable="canEdit"
+						:columns="residentColumns"
+						:rows="group.rows"
+						:loading="loadingR"
+						:page-size="50"
+						empty-icon="users"
+						:empty-title="residents.length ? 'Никого не найдено' : 'Список пуст'"
+						:empty-text="residents.length ? 'Измените поиск или фильтры' : 'Добавьте вахтовика вручную или загрузите выгрузку из Excel'"
+						@row-click="openProfile"
+					>
+						<template #cell-full_name="{ row }">
+							<div class="row" style="gap: var(--gap-sm)">
+								<Avatar :src="row.photo" :name="row.full_name" size="2rem" />
+								<b class="contrast">{{ row.full_name }}</b>
+							</div>
+						</template>
+						<template #cell-rotation="{ value }">
+							<Chip v-if="value && rotationById.get(value)" :color="rotationById.get(value).color" dot>{{ rotationById.get(value).name }}</Chip>
+							<span v-else class="muted">Без вахты</span>
+						</template>
+						<template #cell-tab_number="{ value }">
+							<span
+								v-if="value"
+								class="mono"
+								style="cursor: copy"
+								title="Нажмите, чтобы скопировать табельный №"
+								@click.stop="copyText(value)"
+							>{{ value }}</span>
+							<span v-else class="muted">—</span>
+						</template>
+						<template #cell-department="{ row }">
+							<div class="cell2">
+								<span :class="row.department ? '' : 'muted'">{{ row.department || "—" }}</span>
+								<span class="muted">{{ [row.position, row.company].filter(Boolean).join(" · ") }}</span>
+							</div>
+						</template>
+						<template #cell-stay_place="{ row }">
+							<div v-if="row.stay_place || row.home_place" class="cell2">
+								<span v-if="row.stay_place" class="contrast">{{ row.stay_place }}</span>
+								<span v-if="row.stay_place" class="muted">до {{ stayTo(row.stay_to) }}</span>
+								<span v-if="row.home_place" class="muted" style="font-size: 11px" title="Закреплённое место">
+									<Icon name="pin" size="0.8em" /> {{ row.home_place }}
+								</span>
+							</div>
+							<span v-else class="muted">—</span>
+						</template>
+						<template #cell-account_username="{ row }">
+							<Chip v-if="row.account_username" :color="row.account_must_change ? 'var(--color-orange)' : 'var(--color-green)'" dot>{{ row.account_must_change ? "выдан" : "входил" }}</Chip>
+							<span v-else class="muted" style="font-size: var(--font-size-xs)">нет</span>
+						</template>
+						<template #actions="{ row }">
+							<IconButton icon="download" label="Отчёт" size="sm" @click="report(row)" />
+						</template>
+					</DataTable>
+				</section>
+			</template>
 
 			<BulkDock
 				v-if="canEdit && resMode === 'list'"
@@ -485,6 +585,12 @@ const fmt = (d) => dateTime(d, { dateStyle: "medium" })
 				@toggle-all="selectedResIds = selectedResIds.length >= filtered.length ? [] : filtered.map(r => r.id)"
 				@clear="selectedResIds = []"
 			>
+				<Button size="sm" variant="primary" icon="bed" :disabled="bulkResBusy" @click="bulkPlaceIds = [...selectedResIds]">Заселить ({{ selectedResIds.length }})</Button>
+				<Select v-model="bulkRotation" aria-label="Вахта для выбранных профилей">
+					<option value="">Выбрать вахту</option>
+					<option v-for="group in rotations" :key="group.value" :value="group.value">{{ group.label }}</option>
+				</Select>
+				<Button size="sm" :disabled="bulkResBusy || bulkRotation === ''" @click="assignRotation">Назначить</Button>
 				<Button size="sm" variant="danger" icon="trash" :disabled="bulkResBusy" @click="bulkDeleteResidents">Удалить</Button>
 			</BulkDock>
 		</template>
@@ -573,6 +679,32 @@ const fmt = (d) => dateTime(d, { dateStyle: "medium" })
 				<section class="fs">
 					<h4 class="fs__title">Основное</h4>
 					<Field label="ФИО"><Input v-model="form.full_name" placeholder="Фамилия Имя Отчество" :disabled="!canEdit" /></Field>
+					<Field label="Вахта" hint="Свои вахты можно добавить в разделе «Справочники → Вахты»">
+						<div class="row wrap" style="gap: 6px">
+							<Button size="sm" :variant="!form.rotation ? 'primary' : 'default'" :disabled="!canEdit" @click="form.rotation = null">Без вахты</Button>
+							<Button v-for="rt in rotationsRaw" :key="rt.id" size="sm" :variant="form.rotation === rt.id ? 'primary' : 'default'" :disabled="!canEdit" @click="form.rotation = rt.id">
+								<StatusDot :color="rt.color" /> {{ rt.name }}
+							</Button>
+						</div>
+					</Field>
+				</section>
+				<section class="fs">
+					<h4 class="fs__title">Закреплённый номер и место</h4>
+					<div class="two">
+						<Field label="Гостиница">
+							<Select v-model="homeHotelId" :disabled="!canEdit" @change="onHomeHotelChange">
+								<option value="">Не закреплён</option>
+								<option v-for="h in bedHotels" :key="h.id" :value="String(h.id)">{{ h.name }}</option>
+							</Select>
+						</Field>
+						<Field label="Номер и место">
+							<Select v-model="form.home_bed_id" :disabled="!canEdit || !homeHotelId">
+								<option :value="null">— выберите место —</option>
+								<option v-for="b in bedsInHomeHotel" :key="b.bed_id" :value="b.bed_id">№ {{ b.room_number }} · {{ b.bed_label }}</option>
+							</Select>
+						</Field>
+					</div>
+					<p class="muted" style="font-size: var(--font-size-xs); margin: -4px 0 0">При массовом заселении система в первую очередь поселит вахтовика в его закреплённое место, если оно свободно.</p>
 				</section>
 				<section class="fs">
 					<h4 class="fs__title">Работа</h4>
@@ -676,6 +808,12 @@ const fmt = (d) => dateTime(d, { dateStyle: "medium" })
 		</Drawer>
 
 		<ImportResidents v-if="showImport" @close="showImport = false" @done="onImported" />
+		<BulkPlacementModal
+			v-if="bulkPlaceIds !== null"
+			:initial-resident-ids="bulkPlaceIds"
+			@close="bulkPlaceIds = null"
+			@saved="bulkPlaceIds = null; selectedResIds = []; loadResidents()"
+		/>
 
 		<!-- Реквизиты -->
 		<Modal v-if="creds" :title="creds.title" persistent @close="closeCreds">
@@ -696,6 +834,8 @@ const fmt = (d) => dateTime(d, { dateStyle: "medium" })
 </template>
 
 <style scoped>
+.rotation-group + .rotation-group { margin-top: var(--gap-lg); }
+.rotation-group h3 { margin: 0 0 var(--gap-sm); }
 .two {
 	display: grid;
 	grid-template-columns: 1fr 1fr;

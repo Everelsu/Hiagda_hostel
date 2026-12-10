@@ -15,6 +15,7 @@ import { nightsWord, dm } from "@/utils/date"
 import { toast } from "@/toast"
 import { useAuthStore } from "@/stores/auth"
 import PlacementModal from "@/components/PlacementModal.vue"
+import BulkPlacementModal from "@/components/BulkPlacementModal.vue"
 import Icon from "@/components/Icon.vue"
 import Modal from "@/components/Modal.vue"
 import { Select, Input, Button, IconButton, SegmentedControl, StatusDot, Avatar, Chip, confirm, DateInput } from "@/ui"
@@ -56,6 +57,7 @@ watch(span, (v) => {
 const search = ref("")
 const searchEl = ref(null)
 const showHelp = ref(false)
+const showBulkPlace = ref(false)
 const SPANS = [7, 14, 30, 60].map((n) => ({ value: n, label: n + " дн." }))
 
 const data = ref({ rooms: [], placements: [], blocks: [] })
@@ -115,31 +117,44 @@ const repairName = computed(() => systemStatus("repair")?.name || "Ремонт"
 // В доме на сотни мест нужны фильтры: этаж и «только номера со свободными местами»
 const floorFilter = ref("")
 const onlyFree = ref(false)
+// Отдельная дата для фильтра «Только со свободными», обновляется с дебаунсом,
+// чтобы горизонтальный скролл не пересчитывал всю раскладку на каждом пикселе
+const filterFrom = ref(from.value)
+let filterFromTimer = 0
+watch(onlyFree, (v) => {
+	if (v) filterFrom.value = from.value
+})
 const floorOptions = computed(() => [...new Set(data.value.rooms.map((r) => r.floor ?? 1))].sort((a, b) => a - b))
-// Сколько ночей видимого периода [from, from+span) занято у каждого места (брони + ремонт номера)
+// Сколько ночей видимого периода [filterFrom, filterFrom+span) занято у каждого места
 const busyNights = computed(() => {
 	const m = new Map()
-	const visEnd = addDays(from.value, span.value)
+	if (!onlyFree.value) return m
+	const f0 = filterFrom.value
+	const visEnd = addDays(f0, span.value)
 	const add = (bedId, a, b) => m.set(bedId, (m.get(bedId) || 0) + Math.max(0, dayDiff(a, b)))
 	for (const p of data.value.placements) {
 		if (p.stage === "cancelled") continue
-		add(p.bed_id, p.date_from > from.value ? p.date_from : from.value, p.date_to < visEnd ? p.date_to : visEnd)
+		add(p.bed_id, p.date_from > f0 ? p.date_from : f0, p.date_to < visEnd ? p.date_to : visEnd)
 	}
+	const roomById = new Map(data.value.rooms.map((r) => [r.id, r]))
 	for (const b of data.value.blocks) {
-		const room = data.value.rooms.find((r) => r.id === b.room_id)
+		const room = roomById.get(b.room_id)
 		const end = addDays(b.date_to, 1)
-		for (const bed of room?.beds || []) add(bed.id, b.date_from > from.value ? b.date_from : from.value, end < visEnd ? end : visEnd)
+		for (const bed of room?.beds || []) add(bed.id, b.date_from > f0 ? b.date_from : f0, end < visEnd ? end : visEnd)
 	}
 	return m
 })
-const roomHasFree = (room) => (room.beds || []).some((b) => (busyNights.value.get(b.id) || 0) < span.value)
-const rooms = computed(() =>
-	data.value.rooms.filter(
+const rooms = computed(() => {
+	const fl = floorFilter.value
+	const freeOnly = onlyFree.value
+	const bn = freeOnly ? busyNights.value : null
+	const sp = span.value
+	return data.value.rooms.filter(
 		(r) =>
-			(floorFilter.value === "" || String(r.floor ?? 1) === String(floorFilter.value)) &&
-			(!onlyFree.value || roomHasFree(r)),
-	),
-)
+			(fl === "" || String(r.floor ?? 1) === String(fl)) &&
+			(!freeOnly || (r.beds || []).some((b) => (bn.get(b.id) || 0) < sp)),
+	)
+})
 
 const flatBeds = computed(() => {
 	const out = []
@@ -295,17 +310,51 @@ function fit(anchorDate) {
 	const el = scrollEl.value
 	if (!el) return
 	const anchor = anchorDate || from.value
+	vp.h = el.clientHeight || 640
+	vp.w = el.clientWidth || 1200
 	const nextW = Math.max(24, Math.min(84, Math.floor((el.clientWidth - LEFT - 2) / span.value)))
 	if (nextW === colW.value) return
 	colW.value = nextW
 	nextTick(() => {
 		if (!scrollEl.value) return
 		const off = dayDiff(tapeFrom.value, anchor)
-		if (off >= 0) scrollEl.value.scrollLeft = off * colW.value
+		if (off >= 0) {
+			scrollEl.value.scrollLeft = off * colW.value
+			vp.left = scrollEl.value.scrollLeft
+		}
 	})
 }
 let resizeObs = null
 const hoverRow = ref(-1)
+
+// Вертикальная виртуализация строк: рендерим видимые строки + запас ±12 строк
+const vp = reactive({ top: 0, h: 720 })
+function syncViewport() {
+	const el = scrollEl.value
+	if (!el) return
+	vp.top = el.scrollTop
+	vp.h = el.clientHeight || 720
+}
+const visRowRange = computed(() => {
+	const total = flatBeds.value.length
+	if (!total) return [0, -1]
+	const rh = rowH.value
+	const start = Math.max(0, Math.floor(vp.top / rh) - 12)
+	const end = Math.min(total - 1, Math.ceil((vp.top + vp.h) / rh) + 12)
+	return [start, end]
+})
+const visibleBeds = computed(() => {
+	const [s, e] = visRowRange.value
+	if (e < s) return []
+	return flatBeds.value.slice(s, e + 1)
+})
+const visibleRoomSeps = computed(() => visibleBeds.value.filter((f) => f.bed === f.room.beds[f.room.beds.length - 1]))
+const visibleWeekends = computed(() => dayInfo.value.reduce((out, d, i) => (d.weekend && out.push({ date: d.date, i }), out), []))
+const visibleRibbons = computed(() => {
+	const [r0, r1] = visRowRange.value
+	const selId = selectedId.value
+	return layout.value.ribbons.filter((r) => r.ghost || r.id === selId || (r.row >= r0 && r.row <= r1))
+})
 
 /* ---------- данные и бесконечная лента ---------- */
 const loadedRange = ref({ hotelId: null, from: "", to: "" })
@@ -363,7 +412,10 @@ async function load(opts = {}) {
 		if (scrollEl.value) {
 			ignoreScrollUntil = Date.now() + 80
 			scrollEl.value.scrollLeft = dayDiff(tapeFrom.value, targetFrom) * colW.value
+			vp.left = scrollEl.value.scrollLeft
+			vp.top = scrollEl.value.scrollTop
 		}
+		filterFrom.value = targetFrom
 		syncUrl()
 		return
 	}
@@ -379,15 +431,20 @@ function syncUrl() {
 function onRackScroll() {
 	const el = scrollEl.value
 	if (!el || extending) return
+	syncViewport()
 	if (Date.now() < ignoreScrollUntil) return
 
-	// Обновляем дату в тулбаре по текущему левому краю скролла
+	// Обновляем дату в тулбаре по текущему левому краю скролла (без пересчёта layout)
 	const visCol = Math.max(0, Math.round(el.scrollLeft / colW.value))
 	const visDate = addDays(tapeFrom.value, visCol)
 	if (visDate !== from.value) {
 		from.value = visDate
 		clearTimeout(urlTimer)
 		urlTimer = setTimeout(syncUrl, 350)
+		if (onlyFree.value) {
+			clearTimeout(filterFromTimer)
+			filterFromTimer = setTimeout(() => (filterFrom.value = from.value), 260)
+		}
 	}
 
 	const EXT = 30
@@ -439,6 +496,8 @@ onUnmounted(() => {
 	window.removeEventListener("pointerup", onUp)
 	window.removeEventListener("keydown", onKey)
 	clearTimeout(urlTimer)
+	clearTimeout(filterFromTimer)
+	if (hoverRaf) cancelAnimationFrame(hoverRaf)
 	stopAutoScroll()
 	resizeObs?.disconnect()
 	stopRealtime()
@@ -747,13 +806,26 @@ function applyDragAt(cx, cy) {
 	}
 }
 
+let hoverRaf = 0
+let hoverEvt = null
+
 function onMove(e) {
 	lastPtr.x = e.clientX
 	lastPtr.y = e.clientY
 	if (!mode.value) {
 		if (popHovered.value || e.target?.closest?.(".pop")) return
-		const loc = locate(e.clientX, e.clientY)
-		hoverRow.value = loc?.region === "grid" ? loc.row : -1
+		hoverEvt = e
+		if (!hoverRaf) {
+			hoverRaf = requestAnimationFrame(() => {
+				hoverRaf = 0
+				const ev = hoverEvt
+				if (!ev || mode.value || popHovered.value) return
+				const loc = locate(ev.clientX, ev.clientY)
+				hoverRow.value = loc?.region === "grid" ? loc.row : -1
+				hover(ev)
+			})
+		}
+		return
 	}
 	if (mode.value === "pan" && panStart) {
 		const dx = e.clientX - panStart.x
@@ -777,7 +849,6 @@ function onMove(e) {
 		applyDragAt(e.clientX, e.clientY)
 		return
 	}
-	if (mode.value === null) hover(e)
 }
 
 async function onUp(e) {
@@ -1182,10 +1253,11 @@ const dragTipStyle = computed(() => ({
 					</div>
 				</div>
 
-				<!-- тело -->
+				<!-- тело (виртуализировано по строкам и столбцам) -->
 				<div class="body" :style="{ height: layout.height + 'px' }">
 					<div class="rowlabels">
-						<div v-for="f in flatBeds" :key="f.bed.id" class="rowlabel" :class="{ hl: f.rowIndex === hoverRow, 'room-sep': f.first && f.rowIndex > 0 }" :style="{ top: f.rowIndex * rowH + 'px' }">
+						<div v-if="hoverRow >= 0" class="rowlabel-hl" :style="{ transform: `translateY(${hoverRow * rowH}px)`, height: rowH + 'px' }" />
+						<div v-for="f in visibleBeds" :key="f.bed.id" class="rowlabel" :class="{ 'room-sep': f.first && f.rowIndex > 0 }" :style="{ top: f.rowIndex * rowH + 'px' }">
 							<div class="num" :class="{ first: f.first }">
 								<template v-if="f.first"><b>№ {{ f.room.number }}</b><span class="cls">{{ f.room.beds.length }} мест</span></template>
 							</div>
@@ -1194,9 +1266,9 @@ const dragTipStyle = computed(() => ({
 					</div>
 
 					<div class="canvas" :style="{ width: tapeLen * colW + 'px', height: layout.height + 'px' }">
-						<div v-for="(d, i) in dayInfo" :key="d.date" class="colline" :class="{ we: d.weekend }" :style="{ left: i * colW + 'px' }" />
-						<div v-for="f in flatBeds" :key="'r' + f.bed.id" class="rowline" :class="{ 'room-sep': f.bed === f.room.beds[f.room.beds.length - 1] }" :style="{ top: (f.rowIndex + 1) * rowH + 'px' }" />
-						<div v-if="hoverRow >= 0" class="rowhl" :style="{ top: hoverRow * rowH + 'px', height: rowH + 'px' }" />
+						<div v-for="w in visibleWeekends" :key="w.date" class="colline we" :style="{ left: w.i * colW + 'px' }" />
+						<div v-for="f in visibleRoomSeps" :key="'r' + f.bed.id" class="rowline room-sep" :style="{ top: (f.rowIndex + 1) * rowH + 'px' }" />
+						<div v-if="hoverRow >= 0" class="rowhl" :style="{ transform: `translateY(${hoverRow * rowH}px)`, height: rowH + 'px' }" />
 						<div v-if="layout.todayX != null" class="todayline" :style="{ left: layout.todayX + 'px' }" />
 
 						<div
@@ -1211,7 +1283,7 @@ const dragTipStyle = computed(() => ({
 						/>
 
 						<div
-							v-for="r in layout.ribbons"
+							v-for="r in visibleRibbons"
 							:key="'p' + r.id + (r.ghost ? 'g' : '')"
 							class="ribbon"
 							:class="{
@@ -1394,6 +1466,7 @@ const dragTipStyle = computed(() => ({
 		</Modal>
 
 		<PlacementModal v-if="placement" v-bind="placement" @close="placement = null" @saved="onSaved" />
+		<BulkPlacementModal v-if="showBulkPlace" :initial-hotel-id="hotelId" @close="showBulkPlace = false" @saved="showBulkPlace = false; load()" />
 	</div>
 </template>
 
@@ -1738,13 +1811,17 @@ const dragTipStyle = computed(() => ({
 	position: relative;
 	z-index: 1;
 	margin-left: calc(var(--rack-num) + var(--rack-bed));
+	/* Вся сетка дней и строк рисуется одним CSS-градиентом вместо сотен DOM-узлов */
+	background-image:
+		repeating-linear-gradient(to right, transparent 0, transparent calc(var(--rack-col) - 1px), var(--color-divider) calc(var(--rack-col) - 1px), var(--color-divider) var(--rack-col)),
+		repeating-linear-gradient(to bottom, transparent 0, transparent calc(var(--rack-row) - 1px), var(--color-divider) calc(var(--rack-row) - 1px), var(--color-divider) var(--rack-row));
 }
 .colline {
 	position: absolute;
 	top: 0;
 	bottom: 0;
 	width: var(--rack-col);
-	border-right: 1px solid var(--color-divider);
+	pointer-events: none;
 }
 .colline.we {
 	background: color-mix(in srgb, var(--color-orange), transparent 96%);
@@ -1962,13 +2039,21 @@ const dragTipStyle = computed(() => ({
 }
 .rowhl {
 	position: absolute;
+	top: 0;
 	left: 0;
 	right: 0;
 	background: color-mix(in srgb, var(--color-brand) 8%, transparent);
 	pointer-events: none;
+	will-change: transform;
 }
-.rowlabel.hl {
-	background: color-mix(in srgb, var(--color-brand) 10%, var(--color-raised-bg));
+.rowlabel-hl {
+	position: absolute;
+	top: 0;
+	left: 0;
+	right: 0;
+	background: color-mix(in srgb, var(--color-brand) 10%, transparent);
+	pointer-events: none;
+	will-change: transform;
 }
 .ribbon.out {
 	opacity: 0.55;

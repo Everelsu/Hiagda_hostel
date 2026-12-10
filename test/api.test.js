@@ -601,6 +601,47 @@ test("импорт выгрузки: предпросмотр ничего не 
 	assert.equal(again.same, 2)
 })
 
+test("настраиваемый импорт применяет только выбранные поля и проверяет предпросмотр", async () => {
+	const token = adminToken
+	const created = await call("POST", "/residents", {
+		token, body: { full_name: "Лебедев Иван Петрович", tab_number: "77000031", company: "Исходная", position: "Исходная должность" },
+	})
+	const id = created.json.id
+	const wb = new (require("exceljs").Workbook)()
+	wb.addWorksheet("Титул").addRow(["Список для сверки"])
+	const ws = wb.addWorksheet("Работники")
+	ws.addRow(["ФИО", "Организация", "Должность", "Таб. №"])
+	ws.addRow(["Лебедев Иван Петрович", "Новая", "Новая должность", "77000031"])
+	ws.addRow(["Лебедев Иван Петрович", "Чужая", "Другая должность", "77000032"])
+	const file = await wb.xlsx.writeBuffer()
+	async function send(query, options) {
+		const fd = new FormData()
+		fd.append("file", new Blob([file]), "staff.xlsx")
+		fd.append("options", JSON.stringify(options))
+		const res = await fetch(`${base}/import/residents${query}`, { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: fd })
+		return { status: res.status, json: await res.json() }
+	}
+
+	const layout = await send("?dry=1&inspect=1", { sheet: 1 })
+	assert.deepEqual(layout.json.sheets, ["Титул", "Работники"])
+	assert.equal(layout.json.suggested.tab, 3)
+	const opts = { sheet: 1, mapping: { ...layout.json.suggested, position: -1 }, rotation: 2, updateFields: ["company"] }
+	const preview = await send("?dry=1", opts)
+	assert.equal(preview.json.updated, 1)
+	assert.equal(preview.json.skipped, 1)
+	assert.deepEqual(preview.json.plan[0].changes.map(c => c.field), ["Организация"])
+	assert.equal((await send("", opts)).status, 409)
+	assert.equal((await send("", { ...opts, previewId: preview.json.previewId })).status, 200)
+	const assigned = await call("PATCH", "/residents/rotation", { token, body: { ids: [id], rotation: 1 } })
+	assert.equal(assigned.json.updated, 1)
+	const { resident } = (await call("GET", `/residents/${id}/card`, { token })).json
+	assert.equal(resident.company, "Новая")
+	assert.equal(resident.position, "Исходная должность")
+	assert.equal(resident.rotation, 1)
+	assert.equal((await call("PATCH", "/residents/rotation", { token, body: { ids: [id], rotation: null } })).status, 200)
+	assert.equal((await call("GET", `/residents/${id}/card`, { token })).json.resident.rotation, null)
+})
+
 test("статус следует за стадией: «Заселить» перекрашивает бронь, своя метка сохраняется", async () => {
 	const mk = async (name, stage) => (await call("POST", "/statuses", { token: adminToken, body: { name, color: "#123456", stage } })).json.id
 	const booked = await mk("Бронь (тест)", "expected")

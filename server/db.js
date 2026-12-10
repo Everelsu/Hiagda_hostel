@@ -397,7 +397,23 @@ CREATE TABLE IF NOT EXISTS recovery_codes (
     code_hash TEXT NOT NULL UNIQUE
 );
 
+CREATE TABLE IF NOT EXISTS rotations (
+	id SERIAL PRIMARY KEY,
+	name TEXT NOT NULL,
+	color TEXT NOT NULL DEFAULT '#1bd96a',
+	sort INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO rotations (id, name, color, sort)
+SELECT 1, 'Вахта 1', '#1bd96a', 1 WHERE NOT EXISTS (SELECT 1 FROM rotations);
+INSERT INTO rotations (id, name, color, sort)
+SELECT 2, 'Вахта 2', '#ff496e', 2 WHERE (SELECT COUNT(*) FROM rotations) = 1 AND EXISTS (SELECT 1 FROM rotations WHERE id = 1);
+SELECT setval(pg_get_serial_sequence('rotations', 'id'), COALESCE((SELECT MAX(id) FROM rotations), 1));
+
 ALTER TABLE residents ADD COLUMN IF NOT EXISTS department TEXT;
+ALTER TABLE residents ADD COLUMN IF NOT EXISTS rotation INTEGER;
+ALTER TABLE residents DROP CONSTRAINT IF EXISTS residents_rotation_check;
+ALTER TABLE residents ALTER COLUMN rotation TYPE INTEGER;
+ALTER TABLE residents ADD COLUMN IF NOT EXISTS home_bed_id INTEGER REFERENCES beds(id) ON DELETE SET NULL;
 -- Статус (цвет ленты) привязывается к стадии брони: сменили стадию — сменился цвет.
 -- Раньше это были два независимых поля, и «Заселить» оставляло ленту цвета «Забронировано».
 ALTER TABLE statuses ADD COLUMN IF NOT EXISTS stage TEXT;

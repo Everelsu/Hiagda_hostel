@@ -24,9 +24,85 @@ const props = defineProps({
 	allowAdd: { type: Boolean, default: true },
 	allowDelete: { type: Boolean, default: true },
 	exportable: { type: Boolean, default: false },
+	embedded: { type: Boolean, default: false },
 	defaultRow: { type: Function, default: () => ({}) },
 })
-const emit = defineEmits(["save", "export"])
+const emit = defineEmits(["save", "export", "change"])
+
+const localErrors = ref({})
+let errTimer = 0
+let errHovered = false
+function startErrTimer() {
+	clearTimeout(errTimer)
+	if (!Object.keys(localErrors.value).length) return
+	errTimer = setTimeout(() => {
+		if (!errHovered) localErrors.value = {}
+	}, 14000)
+}
+function clearErrors() {
+	clearTimeout(errTimer)
+	localErrors.value = {}
+}
+function clearRowError(id) {
+	if (!localErrors.value[id]) return
+	const next = { ...localErrors.value }
+	delete next[id]
+	localErrors.value = next
+}
+watch(
+	() => props.rowErrors,
+	(v) => {
+		localErrors.value = v ? { ...v } : {}
+		startErrTimer()
+	},
+	{ deep: true },
+)
+const errorEntries = computed(() => Object.entries(localErrors.value))
+const activeRowError = computed(() => {
+	const r = viewRows.value[sel.value?.r0]?.row
+	if (!r) return null
+	const id = rowIdOf(r)
+	const msg = localErrors.value[id]
+	return msg ? { id, rowNum: (sel.value?.r0 ?? 0) + 1, msg } : null
+})
+function isCellError(row, col) {
+	const msg = localErrors.value[rowIdOf(row)]
+	if (!msg) return false
+	const m = msg.toLowerCase()
+	if (col.key === "capacity" && m.includes("мест")) return true
+	if (col.key === "number" && m.includes("номер")) return true
+	if (col.key === "floor" && m.includes("этаж")) return true
+	if (col.key === "hotel_id" && m.includes("гостиниц")) return true
+	if (col.key === "full_name" && m.includes("фио")) return true
+	return false
+}
+function jumpNextError() {
+	const ids = new Set(Object.keys(localErrors.value).map(String))
+	if (!ids.size) return
+	const list = viewRows.value
+	const cur = sel.value?.r0 ?? -1
+	let found = -1
+	for (let i = cur + 1; i < list.length; i++) {
+		if (!list[i].spare && ids.has(String(rowIdOf(list[i].row)))) {
+			found = i
+			break
+		}
+	}
+	if (found < 0) {
+		for (let i = 0; i <= cur && i < list.length; i++) {
+			if (!list[i].spare && ids.has(String(rowIdOf(list[i].row)))) {
+				found = i
+				break
+			}
+		}
+	}
+	if (found >= 0) {
+		const row = list[found].row
+		const ci = Math.max(0, props.columns.findIndex((c) => isCellError(row, c)))
+		sel.value = { r0: found, c0: ci, r1: found, c1: ci }
+		if (scrollEl.value) scrollEl.value.scrollTop = Math.max(0, found * ROW_H - viewportH.value / 2)
+	}
+}
 
 const root = ref(null)
 const scrollEl = ref(null)
@@ -117,6 +193,7 @@ function initFromProps() {
 	editing.value = null
 	colFilters.value = {}
 	colSort.value = { key: "", dir: 1 }
+	clearErrors()
 	if (sel.value.r0 >= list.length) {
 		sel.value = list.length ? { r0: 0, c0: 0, r1: 0, c1: 0 } : { r0: -1, c0: -1, r1: -1, c1: -1 }
 	}
@@ -161,7 +238,20 @@ const dirtySummary = computed(() => {
 	return { updated, created, deleted, total: updated + created + deleted }
 })
 
-/* ---------- Форматирование / парсинг значений ---------- */
+watch(
+	draft,
+	(list) => {
+		if (props.embedded) emit("change", list)
+		// Если в строке с ошибкой поменяли данные — сразу снимаем её подсветку
+		if (Object.keys(localErrors.value).length) {
+			for (const r of list) {
+				const id = rowIdOf(r)
+				if (localErrors.value[id] && !isRowDirty(r)) clearRowError(id)
+			}
+		}
+	},
+	{ deep: true },
+)
 function optionLabel(col, val) {
 	const opt = (col.options || []).find((o) => String(o.value) === String(val))
 	return opt ? opt.label : val ?? ""
@@ -1471,6 +1561,7 @@ onUnmounted(() => {
 	<div
 		ref="root"
 		class="k-grid"
+		:class="{ 'is-embedded': embedded }"
 		tabindex="0"
 		@keydown="onKeyDown"
 		@copy="onCopy"
@@ -1500,7 +1591,7 @@ onUnmounted(() => {
 					<button type="button" :class="{ on: lastFill.mode === 'series' }" @click="switchLastFill('series')">Ряд (1, 2, 3…)</button>
 				</div>
 			</div>
-			<div class="k-grid__save">
+			<div v-if="!embedded" class="k-grid__save">
 				<span v-if="dirtySummary.total" class="k-grid__dirty-info">
 					<template v-if="dirtySummary.updated">изменено: {{ dirtySummary.updated }}</template>
 					<template v-if="dirtySummary.created"><template v-if="dirtySummary.updated"> · </template>новых: {{ dirtySummary.created }}</template>
@@ -1524,6 +1615,30 @@ onUnmounted(() => {
 				placeholder="Значение ячейки (можно вводить формулу, например =2+2)"
 				@keydown.enter.prevent="root?.focus()"
 			/>
+		</div>
+
+		<!-- Панель ошибок прямо сверху: сразу видно точную причину -->
+		<div
+			v-if="errorEntries.length"
+			class="k-grid__errbar"
+			role="alert"
+			@mouseenter="errHovered = true; clearTimeout(errTimer)"
+			@mouseleave="errHovered = false; startErrTimer()"
+		>
+			<Icon name="alert-triangle" size="0.95rem" class="k-grid__err-ic" />
+			<div class="k-grid__errbar-text">
+				<template v-if="activeRowError">
+					<b>Строка {{ activeRowError.rowNum }}:</b> {{ activeRowError.msg }}
+					<span v-if="errorEntries.length > 1" class="k-grid__errbar-cnt"> (ещё {{ errorEntries.length - 1 }})</span>
+				</template>
+				<template v-else>
+					<b>Ошибки ({{ errorEntries.length }}):</b> {{ errorEntries[0][1] }}
+				</template>
+			</div>
+			<Button v-if="errorEntries.length > 1" size="sm" variant="ghost" @click="jumpNextError">Следующая</Button>
+			<button type="button" class="k-grid__errbar-x" title="Скрыть подсветку ошибок" @click="clearErrors">
+				<Icon name="x" size="0.9rem" />
+			</button>
 		</div>
 
 		<!-- Поиск и замена (Ctrl+H) -->
@@ -1579,17 +1694,17 @@ onUnmounted(() => {
 							'is-spare': spare,
 							'is-new': isNewRow(row),
 							'is-del': isDeletedRow(row),
-							'is-err': Boolean(rowErrors[rowIdOf(row)]),
+							'is-err': Boolean(localErrors[rowIdOf(row)]),
 						}"
 					>
 						<td
 							class="k-grid__rn"
 							:class="{ 'is-row-sel': isRowInSel(ri) }"
-							:title="rowErrors[rowIdOf(row)] || 'Клик — выделить строку'"
+							:title="localErrors[rowIdOf(row)] || 'Клик — выделить строку'"
 							@click="selectRow(ri, $event)"
 							@contextmenu="onCellContext(ri, 0, $event)"
 						>
-							<Icon v-if="rowErrors[rowIdOf(row)]" name="alert-triangle" size="0.85rem" class="k-grid__err-ic" />
+							<Icon v-if="localErrors[rowIdOf(row)]" name="alert-triangle" size="0.85rem" class="k-grid__err-ic" />
 							<span v-else-if="isNewRow(row)" class="k-grid__new-ic">+</span>
 							<span v-else>{{ ri + 1 }}</span>
 						</td>
@@ -1597,6 +1712,7 @@ onUnmounted(() => {
 							v-for="(col, ci) in columns"
 							:key="col.key"
 							class="k-grid__cell"
+							:title="isCellError(row, col) ? localErrors[rowIdOf(row)] : undefined"
 							:class="{
 								'is-sel': inSel(ri, ci),
 								'is-sel-t': inSel(ri, ci) && ri === normSel.rMin,
@@ -1607,6 +1723,7 @@ onUnmounted(() => {
 								'is-copy': inCopied(ri, ci),
 								'is-fill': inFill(ri, ci),
 								'is-dirty': isCellDirty(row, col),
+								'is-cell-err': isCellError(row, col),
 								'is-ro': isColReadonly(col, row),
 								'is-num': col.type === 'number',
 							}"
@@ -1733,13 +1850,7 @@ onUnmounted(() => {
 			</div>
 		</Teleport>
 
-		<!-- Сообщения об ошибках строк -->
-		<div v-if="Object.keys(rowErrors).length" class="k-grid__errors">
-			<div v-for="(msg, id) in rowErrors" :key="id" class="k-grid__err-line">
-				<Icon name="alert-triangle" size="0.9rem" />
-				<span>Строка {{ draft.findIndex(r => String(rowIdOf(r)) === String(id)) + 1 || id }}: {{ msg }}</span>
-			</div>
-		</div>
+		<!-- Сообщения об ошибках перенесены в верхнюю панель -->
 
 		<!-- Строка состояния как в Excel -->
 		<div class="k-grid__foot">
@@ -1877,6 +1988,9 @@ onUnmounted(() => {
 	overflow: auto;
 	max-height: 66vh;
 	position: relative;
+}
+.k-grid.is-embedded .k-grid__scroll {
+	max-height: 36vh;
 }
 .k-grid__tbl {
 	width: 100%;
@@ -2086,8 +2200,12 @@ tr.is-del td {
 	opacity: 0.55;
 	background: color-mix(in srgb, var(--color-red) 10%, var(--color-raised-bg)) !important;
 }
+tr.is-err td.k-grid__rn {
+	background: color-mix(in srgb, var(--color-red) 16%, var(--surface-2)) !important;
+	box-shadow: inset 3px 0 0 var(--color-red);
+}
 tr.is-err td {
-	background: color-mix(in srgb, var(--color-red) 12%, var(--color-raised-bg)) !important;
+	background: color-mix(in srgb, var(--color-red) 4%, var(--color-raised-bg));
 }
 .k-grid__val {
 	padding: 4px 8px;
@@ -2323,6 +2441,44 @@ tr.is-err td {
 	height: 1px;
 	background: var(--color-divider);
 	margin: 3px 4px;
+}
+.k-grid__errbar {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 7px 12px;
+	background: color-mix(in srgb, var(--color-red) 10%, var(--color-raised-bg));
+	border-bottom: 1px solid color-mix(in srgb, var(--color-red) 35%, var(--color-divider));
+	font-size: var(--font-size-xs);
+	color: var(--color-contrast);
+}
+.k-grid__errbar-text {
+	flex: 1;
+	min-width: 0;
+	line-height: 1.35;
+}
+.k-grid__errbar-cnt {
+	color: var(--color-secondary);
+}
+.k-grid__errbar-x {
+	width: 24px;
+	height: 24px;
+	display: grid;
+	place-items: center;
+	border: none;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--color-secondary);
+	cursor: pointer;
+	flex-shrink: 0;
+}
+.k-grid__errbar-x:hover {
+	background: color-mix(in srgb, var(--color-red) 14%, transparent);
+	color: var(--color-red);
+}
+.k-grid__cell.is-cell-err {
+	background: color-mix(in srgb, var(--color-red) 14%, transparent) !important;
+	box-shadow: inset 0 0 0 1.5px var(--color-red);
 }
 .k-grid__errors {
 	display: grid;
