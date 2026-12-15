@@ -36,6 +36,8 @@ html,
 	--color-brand: #025ea1;
 	--color-brand-text: var(--color-brand);
 	--color-brand-highlight: rgba(2, 94, 161, 0.1);
+	--color-selection-bg: var(--color-brand);
+	--color-selection-text: var(--color-accent-contrast);
 	--brand-shadow: rgba(2, 94, 161, 0.28);
 	--hover-brightness: 0.93;
 
@@ -87,6 +89,8 @@ html,
 	/* На тёмном фоне текст остаётся читаемым без осветления корпоративного цвета. */
 	--color-brand-text: var(--color-contrast);
 	--color-brand-highlight: rgba(2, 94, 161, 0.12);
+	--color-selection-bg: var(--color-blue);
+	--color-selection-text: var(--surface-1);
 	--brand-shadow: rgba(79, 156, 255, 0.32);
 	--hover-brightness: 1.14;
 	--focus-ring: 0 0 0 2px var(--color-bg), 0 0 0 4px var(--color-contrast);

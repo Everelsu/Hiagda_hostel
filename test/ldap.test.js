@@ -47,3 +47,30 @@ test("LDAP requires a unique entry and a successful user bind", async t => {
 	await assert.rejects(ldap.verify("ivanov", "correct"), /directory unavailable/)
 	assert.equal(unbind.mock.callCount(), 4)
 })
+
+test("LDAP profile import reads only mapped attributes from the configured branch", async t => {
+	const importEnv = {
+		...env, LDAP_USERS: "", LDAP_BASE_DN: undefined, LDAP_IMPORT_BASE_DN: "ou=workers,dc=example,dc=internal",
+		LDAP_IMPORT_TAB_ATTRIBUTE: "employeeNumber", LDAP_IMPORT_PHONE_ATTRIBUTE: "",
+	}
+	const bind = t.mock.method(Client.prototype, "bind", async () => {})
+	const unbind = t.mock.method(Client.prototype, "unbind", async () => {})
+	let referrals = []
+	t.mock.method(Client.prototype, "searchPaginated", async function* (base, options) {
+		assert.equal(base, importEnv.LDAP_IMPORT_BASE_DN)
+		assert.equal(options.filter.attribute, "employeeNumber")
+		assert.deepEqual(options.attributes, ["displayName", "employeeNumber", "company", "department", "title"])
+		yield { searchEntries: [{ dn: "cn=B", DISPLAYNAME: "Example B", EmployeeNumber: "002", department: "Geology" }], searchReferences: referrals }
+		yield { searchEntries: [{ dn: "cn=A", displayName: "Example A", employeeNumber: ["001"] }], searchReferences: [] }
+	})
+	const ldap = configure(importEnv)
+	assert.equal(ldap.users.size, 0)
+	assert.deepEqual(await ldap.readResidents(), [
+		{ name: "Example A", tab: "001", company: "", department: "", position: "", phone: "" },
+		{ name: "Example B", tab: "002", company: "", department: "Geology", position: "", phone: "" },
+	])
+	assert.deepEqual(bind.mock.calls[0].arguments, [env.LDAP_BIND_DN, env.LDAP_BIND_PASSWORD])
+	referrals = ["ldaps://other.example.internal"]
+	await assert.rejects(ldap.readResidents(), /другой каталог/)
+	assert.equal(unbind.mock.callCount(), 2)
+})

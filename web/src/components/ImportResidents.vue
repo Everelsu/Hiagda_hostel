@@ -8,6 +8,7 @@ import Modal from "@/components/Modal.vue"
 import Icon from "@/components/Icon.vue"
 import { Button, Select, SegmentedControl, StatusDot } from "@/ui"
 
+const props = defineProps({ ldapSource: Boolean })
 const emit = defineEmits(["close", "done"])
 
 const file = ref(null)
@@ -43,7 +44,8 @@ const modeOptions = [
 	{ value: "update", label: "Только обновить" },
 ]
 
-const updateFields = ref([...fields.map((f) => f.key), "rotation"])
+const ldapFields = fields.filter(f => !["tab", "note"].includes(f.key))
+const updateFields = ref(props.ldapSource ? [] : [...fields.map(f => f.key), "rotation"])
 const settings = computed(() => ({
 	sheet: sheet.value,
 	headerRow: headerRow.value,
@@ -60,7 +62,7 @@ watch(
 	{ deep: true },
 )
 
-const step = computed(() => (!layout.value ? 1 : !preview.value ? 2 : 3))
+const step = computed(() => (!props.ldapSource && !layout.value ? 1 : !preview.value ? 2 : 3))
 const mappedColumns = computed(() => Object.values(mapping.value).filter((i) => i >= 0))
 const source = computed(() => `${sheet.value}:${headerRow.value}`)
 const duplicateCols = computed(() => new Set(mappedColumns.value).size !== mappedColumns.value.length)
@@ -73,6 +75,13 @@ const tab = ref("new")
 const input = ref(null)
 
 async function send(dry, inspect = false) {
+	if (props.ldapSource) {
+		const { mode, rotation, updateFields } = settings.value
+		return api("/import/residents/ldap" + (dry ? "?dry=1" : ""), {
+			method: "POST",
+			body: JSON.stringify({ mode, rotation, updateFields, previewId: dry ? undefined : preview.value?.previewId }),
+		})
+	}
 	const fd = new FormData()
 	fd.append("file", file.value)
 	const options = inspect
@@ -157,9 +166,9 @@ const toWrite = computed(() => (preview.value ? preview.value.imported + preview
 </script>
 
 <template>
-	<Modal :title="file ? `Импорт: ${file.name}` : 'Импорт работников из Excel'" wide @close="emit('close')">
+	<Modal :title="ldapSource ? 'Импорт вахтовиков из LDAP' : file ? `Импорт: ${file.name}` : 'Импорт работников из Excel'" wide @close="emit('close')">
 		<!-- Понятные шаги -->
-		<div class="imp-steps" aria-label="Этапы импорта">
+		<div v-if="!ldapSource" class="imp-steps" aria-label="Этапы импорта">
 			<span class="imp-step" :class="{ on: step === 1, done: step > 1 }"><b>1</b> Файл</span>
 			<span class="imp-sep" />
 			<span class="imp-step" :class="{ on: step === 2, done: step > 2 }"><b>2</b> Колонки и вахта</span>
@@ -168,7 +177,7 @@ const toWrite = computed(() => (preview.value ? preview.value.imported + preview
 		</div>
 
 		<!-- Шаг 1: файл -->
-		<template v-if="!layout">
+		<template v-if="!ldapSource && !layout">
 			<label
 				class="drop"
 				:class="{ over, busy }"
@@ -207,7 +216,7 @@ const toWrite = computed(() => (preview.value ? preview.value.imported + preview
 					</div>
 
 					<!-- Лист и строка заголовков — аккуратная сворачиваемая строка -->
-					<div class="imp-sheet-bar">
+					<div v-if="!ldapSource" class="imp-sheet-bar">
 						<button type="button" class="imp-link" @click="showSheetOpts = !showSheetOpts">
 							<Icon :name="showSheetOpts ? 'chevron-down' : 'chevron-right'" size="0.85rem" />
 							Лист «{{ layout.sheets[sheet] || "Sheet1" }}», заголовки в строке {{ headerRow }}
@@ -228,7 +237,17 @@ const toWrite = computed(() => (preview.value ? preview.value.imported + preview
 				</div>
 
 				<!-- Таблица сопоставления колонок -->
-				<div class="imp-map">
+				<div v-if="ldapSource" class="imp-card">
+					<p class="muted">Список читается из настроенной ветки LDAP. Профили сопоставляются по табельному номеру. Пустые атрибуты сохраняют текущие значения.</p>
+					<div v-if="mode !== 'create'" class="imp-opt-row">
+						<span class="imp-opt-lbl">Обновлять</span>
+						<label v-for="f in ldapFields" :key="f.key" class="imp-chk imp-chk--inline">
+							<input v-model="updateFields" type="checkbox" :value="f.key" />
+							<span>{{ f.label }}</span>
+						</label>
+					</div>
+				</div>
+				<div v-else class="imp-map">
 					<div class="imp-map__head" :class="{ 'no-upd': mode === 'create' }">
 						<span>Поле в Х.А.Т.А.</span>
 						<span>Колонка из Excel</span>
@@ -263,8 +282,8 @@ const toWrite = computed(() => (preview.value ? preview.value.imported + preview
 					</div>
 				</div>
 
-				<p v-if="duplicateCols" class="imp-err">Одна и та же колонка Excel выбрана для нескольких полей — оставьте её только в одном поле.</p>
-				<p v-else-if="mapping.name < 0" class="imp-err">Выберите, в какой колонке находится ФИО.</p>
+				<p v-if="!ldapSource && duplicateCols" class="imp-err">Одна и та же колонка Excel выбрана для нескольких полей — оставьте её только в одном поле.</p>
+				<p v-else-if="!ldapSource && mapping.name < 0" class="imp-err">Выберите, в какой колонке находится ФИО.</p>
 			</fieldset>
 		</template>
 
@@ -299,11 +318,11 @@ const toWrite = computed(() => (preview.value ? preview.value.imported + preview
 		</template>
 
 		<template #foot>
-			<Button v-if="preview" variant="ghost" icon="chevron-left" :disabled="busy" @click="preview = null">Назад к колонкам</Button>
+			<Button v-if="preview" variant="ghost" icon="chevron-left" :disabled="busy" @click="preview = null">{{ ldapSource ? "К настройкам" : "Назад к колонкам" }}</Button>
 			<Button v-else-if="layout" variant="ghost" :disabled="busy" @click="layout = null; file = null">Другой файл</Button>
 			<span class="grow" />
 			<Button variant="ghost" @click="emit('close')">Отмена</Button>
-			<Button v-if="layout && !preview" variant="primary" :loading="busy" :disabled="!mappingValid" @click="showPreview">Проверить перед загрузкой</Button>
+			<Button v-if="(ldapSource || layout) && !preview" variant="primary" :loading="busy" :disabled="!ldapSource && !mappingValid" @click="showPreview">Проверить перед загрузкой</Button>
 			<Button v-if="preview" variant="primary" icon="check" :loading="busy" :disabled="!toWrite" @click="apply">
 				{{ toWrite ? `Загрузить (${toWrite})` : "Нечего загружать" }}
 			</Button>

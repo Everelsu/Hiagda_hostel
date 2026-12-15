@@ -14,6 +14,7 @@ import { ref, computed, watch, nextTick, onMounted, onUnmounted } from "vue"
 import Icon from "@/components/Icon.vue"
 import Button from "./Button.vue"
 import Input from "./Input.vue"
+import { toast } from "@/toast"
 
 const props = defineProps({
 	columns: { type: Array, required: true },
@@ -105,6 +106,23 @@ function jumpNextError() {
 }
 
 const root = ref(null)
+const keyboardInput = ref(null)
+const pasteInput = ref(null)
+const showPaste = ref(false)
+const pastedText = ref("")
+function focusGrid() {
+	keyboardInput.value?.focus({ preventScroll: true })
+}
+async function openPaste() {
+	showPaste.value = true
+	await nextTick()
+	pasteInput.value?.focus()
+}
+function closePaste() {
+	showPaste.value = false
+	pastedText.value = ""
+	focusGrid()
+}
 const scrollEl = ref(null)
 const tbodyEl = ref(null)
 const editInput = ref(null)
@@ -198,7 +216,6 @@ function initFromProps() {
 		sel.value = list.length ? { r0: 0, c0: 0, r1: 0, c1: 0 } : { r0: -1, c0: -1, r1: -1, c1: -1 }
 	}
 }
-watch(() => props.rows, initFromProps, { immediate: true })
 defineExpose({ reset: initFromProps })
 
 const rowIdOf = (r) => r._tmpId || r[props.rowKey]
@@ -270,7 +287,7 @@ function displayCell(row, col) {
 // Безопасный разбор простых арифметических выражений вида `=10+5*2` (без eval!)
 function evalSimpleFormula(expr) {
 	const clean = expr.slice(1).replace(/,/g, ".").replace(/\s+/g, "")
-	if (!/^[0-9.+\-*/()]+$/.test(clean) || !clean) return null
+	if (clean.length > 256 || !/^[0-9.+\-*/()]+$/.test(clean)) return null
 	let i = 0
 	function parseExpr() {
 		let val = parseTerm()
@@ -555,7 +572,7 @@ function autoFitCol(col) {
 }
 
 /* ---------- Выделение (прямоугольный диапазон по viewRows) ---------- */
-const sel = ref({ r0: 0, c0: 0, r1: 0, c1: 0 })
+const sel = ref({ r0: -1, c0: -1, r1: -1, c1: -1 })
 const dragging = ref(false)
 
 const normSel = computed(() => {
@@ -608,32 +625,42 @@ const activeAddress = computed(() => {
 	return a === b ? a : `${a}:${b}`
 })
 
-// Строка формул (верхняя панель редактирования активной ячейки)
-const formulaText = computed({
-	get() {
-		if (editing.value) return Array.isArray(editing.value.value) ? displayCell(viewRows.value[editing.value.r]?.row || {}, props.columns[editing.value.c]) : String(editing.value.value ?? "")
-		const { r0, c0 } = sel.value
-		const item = viewRows.value[r0]
-		const col = props.columns[c0]
-		if (!item || !col) return ""
-		return String(displayCell(item.row, col))
-	},
-	set(v) {
-		const { r0, c0 } = sel.value
-		const item = viewRows.value[r0]
-		const col = props.columns[c0]
-		if (!item || !col || isColReadonly(col, item.row)) return
-		if (col.type === "multiselect") return
-		const parsed = parseValueForCol(v, col)
-		if (parsed === undefined) return
-		if (item.spare && parsed === "") return
-		if (!sameVal(item.row[col.key], parsed)) {
-			pushUndo()
-			const targetRow = ensureRealRow(r0)
-			if (targetRow) targetRow[col.key] = parsed
-		}
-	},
+// Храним ввод отдельно до подтверждения: промежуточное «=2+» ещё не число.
+const formulaDraft = ref(null)
+const formulaText = computed(() => {
+	if (formulaDraft.value !== null) return formulaDraft.value
+	const { r0, c0 } = sel.value
+	const item = viewRows.value[r0]
+	const col = props.columns[c0]
+	return item && col ? String(displayCell(item.row, col)) : ""
 })
+
+function applyCellInput(r, c, value) {
+	const item = viewRows.value[r]
+	const col = props.columns[c]
+	if (!item || !col || isColReadonly(col, item.row)) return
+	if (typeof value === "string" && value.trim().startsWith("=") &&
+		(!col.type || col.type === "number" || col.type === "text") && evalSimpleFormula(value.trim()) === null) {
+		toast.error("Проверьте формулу. Поддерживается арифметика, например =(2+1)*2")
+		return
+	}
+	const next = col.type === "multiselect" ? (Array.isArray(value) ? [...value] : []) : parseValueForCol(value, col)
+	if (next === undefined) return
+	if (item.spare && (next === "" || (Array.isArray(next) && !next.length))) return
+	if (!sameVal(item.row[col.key], next)) {
+		pushUndo()
+		const row = ensureRealRow(r)
+		if (row) row[col.key] = next
+	}
+}
+
+function commitFormula() {
+	const value = formulaDraft.value
+	formulaDraft.value = null
+	if (value === null) return
+	applyCellInput(sel.value.r0, sel.value.c0, value)
+}
+
 const activeColReadonly = computed(() => {
 	const { r0, c0 } = sel.value
 	const item = viewRows.value[r0]
@@ -702,10 +729,12 @@ function onCellDown(r, c, e) {
 	lastFill.value = null
 	if (e.button !== 0) return
 	if (editing.value && editing.value.r === r && editing.value.c === c) return
+	e.preventDefault()
+	commitFormula()
 	selectCell(r, c, e.shiftKey)
 	dragging.value = true
 	selPointer = { x: e.clientX, y: e.clientY }
-	root.value?.focus({ preventScroll: true })
+	focusGrid()
 	document.addEventListener("pointermove", onSelMove)
 	document.addEventListener("pointerup", stopDrag, { once: true })
 	cancelAnimationFrame(selDragRaf)
@@ -733,7 +762,7 @@ function selectRow(r, e) {
 	const maxC = props.columns.length - 1
 	if (e?.shiftKey && sel.value.r0 >= 0) sel.value = { r0: sel.value.r0, c0: 0, r1: r, c1: maxC }
 	else sel.value = { r0: r, c0: 0, r1: r, c1: maxC }
-	root.value?.focus({ preventScroll: true })
+	focusGrid()
 }
 function selectCol(c, e) {
 	if (!viewRows.value.length) return
@@ -741,7 +770,7 @@ function selectCol(c, e) {
 	const maxR = Math.max(0, realRowCount.value - 1)
 	if (e?.shiftKey && sel.value.c0 >= 0) sel.value = { r0: 0, c0: sel.value.c0, r1: maxR, c1: c }
 	else sel.value = { r0: 0, c0: c, r1: maxR, c1: c }
-	root.value?.focus({ preventScroll: true })
+	focusGrid()
 }
 function selectAll() {
 	if (!viewRows.value.length) return
@@ -768,22 +797,12 @@ async function startEdit(r, c, initialText = null) {
 function commitEdit() {
 	if (!editing.value) return
 	const { r, c, value } = editing.value
-	const item = viewRows.value[r]
-	const col = props.columns[c]
 	editing.value = null
-	if (!item || !col || isColReadonly(col, item.row)) return
-	const next = col.type === "multiselect" ? (Array.isArray(value) ? [...value] : []) : parseValueForCol(value, col)
-	if (next === undefined) return
-	if (item.spare && (next === "" || (Array.isArray(next) && !next.length))) return
-	if (!sameVal(item.row[col.key], next)) {
-		pushUndo()
-		const targetRow = ensureRealRow(r)
-		if (targetRow) targetRow[col.key] = next
-	}
+	applyCellInput(r, c, value)
 }
 function cancelEdit() {
 	editing.value = null
-	root.value?.focus({ preventScroll: true })
+	focusGrid()
 }
 function toggleMulti(optVal) {
 	if (!editing.value) return
@@ -1123,15 +1142,52 @@ function onCut(e) {
 	onCopy(e)
 	clearSelection()
 }
+function clipboardMatrix(data) {
+	if (!data) return []
+	const text = data.getData("text/plain") || data.getData("text")
+	if (text) return parseTsv(text)
+	const html = data.getData("text/html")
+	if (!html) return []
+	const contents = document.createElement("template")
+	contents.innerHTML = html
+	const table = contents.content.querySelector("table")
+	if (!table) return []
+	return Array.from(table.rows, row => Array.from(row.cells, cell => cell.textContent || ""))
+}
+
 function onPaste(e) {
-	if (editing.value || findOpen.value || isInExternalInput(e.target)) return
-	const s = normSel.value
-	if (!s) return
-	const text = e.clipboardData?.getData("text/plain")
-	if (text == null || text === "") return
+	if (findOpen.value) return
+	const target = e.target
+	const editingCell = target?.classList.contains("k-grid__ed")
+	const editingFormula = target?.classList.contains("k-grid__fx-in")
+	const fromPasteBox = target === pasteInput.value
+	if (isInExternalInput(target) && !editingFormula && !fromPasteBox) return
+	const matrix = clipboardMatrix(e.clipboardData)
+	const isRange = matrix.length > 1 || matrix[0]?.length > 1
+	if (!fromPasteBox && (editing.value || editingFormula) && !isRange) return
+	if (!matrix.length) return
 	e.preventDefault()
-	const mat = parseTsv(text)
-	if (!mat.length) return
+	if (editingCell || editingFormula || fromPasteBox) {
+		editing.value = null
+		formulaDraft.value = null
+	}
+	if (pasteMatrix(matrix) && fromPasteBox) closePaste()
+	else if (editingCell || editingFormula) focusGrid()
+}
+
+function applyPastedText() {
+	if (pasteMatrix(parseTsv(pastedText.value))) closePaste()
+}
+
+function pasteMatrix(mat) {
+	while (mat.length && mat[mat.length - 1].every(value => !value.trim())) mat.pop()
+	if (!mat.length) return false
+	if (!normSel.value && props.allowAdd && !activeFilterCount.value) selectCell(realRowCount.value, 0)
+	const s = normSel.value
+	if (!s) {
+		toast.error("Выберите ячейку, с которой начнётся вставка")
+		return false
+	}
 
 	pushUndo()
 	let changed = false
@@ -1156,18 +1212,19 @@ function onPaste(e) {
 			}
 		}
 	} else {
-		const lastPasteR = s.rMin + mat.length - 1
-		if (lastPasteR >= realRowCount.value && props.allowAdd && !activeFilterCount.value) {
-			const need = lastPasteR - realRowCount.value + 1
-			for (let i = 0; i < need; i++) {
+		// Снимок целей сохраняет исходный порядок при сортировке и фильтрах.
+		const targets = viewRows.value.slice(s.rMin, s.rMin + mat.length).filter(item => !item.spare).map(item => item.row)
+		if (props.allowAdd && !activeFilterCount.value) {
+			const gap = Math.max(0, s.rMin - realRowCount.value)
+			for (let i = 0; i < gap; i++) draft.value.push({ ...props.defaultRow(), _isNew: true, _tmpId: `new_${tmpSeq++}` })
+			while (targets.length < mat.length) {
 				draft.value.push({ ...props.defaultRow(), _isNew: true, _tmpId: `new_${tmpSeq++}` })
+				targets.push(draft.value[draft.value.length - 1])
+				changed = true
 			}
-			changed = true
 		}
-		for (let dr = 0; dr < mat.length; dr++) {
-			const r = s.rMin + dr
-			if (r >= viewRows.value.length) break
-			const row = viewRows.value[r].row
+		for (let dr = 0; dr < targets.length; dr++) {
+			const row = targets[dr]
 			for (let dc = 0; dc < mat[dr].length; dc++) {
 				const c = s.cMin + dc
 				if (c >= props.columns.length) break
@@ -1184,7 +1241,11 @@ function onPaste(e) {
 		const c1 = Math.min(props.columns.length - 1, s.cMin + (mat[0]?.length || 1) - 1)
 		sel.value = { r0: s.rMin, c0: s.cMin, r1, c1 }
 	}
-	if (!changed) undoStack.value.pop()
+	if (!changed) {
+		undoStack.value.pop()
+		toast.info("В выбранных ячейках нет изменений")
+	}
+	return changed
 }
 
 /* ---------- Строки: добавление / дублирование / удаление / очистка ---------- */
@@ -1299,7 +1360,7 @@ function onCellContext(r, c, e) {
 function runCtx(fn) {
 	ctxMenu.value = null
 	fn()
-	root.value?.focus({ preventScroll: true })
+	focusGrid()
 }
 function copyViaMenu() {
 	const tsv = copyRangeToClipboard()
@@ -1319,7 +1380,7 @@ async function openFind() {
 }
 function closeFind() {
 	findOpen.value = false
-	root.value?.focus({ preventScroll: true })
+	focusGrid()
 }
 function replaceAll() {
 	const q = findText.value
@@ -1353,7 +1414,7 @@ function replaceAll() {
 }
 
 /* ---------- Клавиатура (как в Excel) ---------- */
-const isInExternalInput = (el) => el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && !el.classList.contains("k-grid__ed")
+const isInExternalInput = (el) => el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && el !== keyboardInput.value && !el.classList.contains("k-grid__ed")
 
 function onKeyDown(e) {
 	if (isInExternalInput(e.target)) return
@@ -1388,13 +1449,13 @@ function onKeyDown(e) {
 			const { r, c } = editing.value
 			commitEdit()
 			selectCell(r + (e.shiftKey ? -1 : 1), c)
-			root.value?.focus({ preventScroll: true })
+			focusGrid()
 		} else if (e.key === "Tab") {
 			e.preventDefault()
 			const { r, c } = editing.value
 			commitEdit()
 			selectCell(r, c + (e.shiftKey ? -1 : 1))
-			root.value?.focus({ preventScroll: true })
+			focusGrid()
 		}
 		return
 	}
@@ -1422,7 +1483,13 @@ function onKeyDown(e) {
 		return
 	}
 	const { r0, c0, r1, c1 } = sel.value
-	if (r0 < 0) return
+	if (r0 < 0) {
+		if (viewRows.value.length && e.key.startsWith("Arrow")) {
+			e.preventDefault()
+			selectCell(0, 0)
+		}
+		return
+	}
 
 	if (e.key === "ArrowDown") {
 		e.preventDefault()
@@ -1535,7 +1602,10 @@ function onBeforeUnload(e) {
 		e.returnValue = ""
 	}
 }
+watch(() => props.rows, initFromProps, { immediate: true })
+
 onMounted(() => {
+	focusGrid()
 	document.addEventListener("pointerdown", onDocDown)
 	window.addEventListener("beforeunload", onBeforeUnload)
 	if (scrollEl.value && typeof ResizeObserver !== "undefined") {
@@ -1568,9 +1638,12 @@ onUnmounted(() => {
 		@cut="onCut"
 		@paste="onPaste"
 	>
+		<textarea ref="keyboardInput" class="k-grid__keyboard" tabindex="-1"
+			aria-label="Клавиатурный ввод таблицы" :value="''" @input="$event.target.value = ''" />
 		<!-- Панель инструментов -->
 		<div class="k-grid__bar">
 			<div class="k-grid__tools">
+				<Button size="sm" :aria-expanded="showPaste" @click="showPaste ? closePaste() : openPaste()">Вставить</Button>
 				<Button size="sm" icon="rotate-ccw" :disabled="!undoStack.length" title="Отменить (Ctrl+Z)" @click="undo" />
 				<Button size="sm" icon="rotate-cw" :disabled="!redoStack.length" title="Повторить (Ctrl+Y)" @click="redo" />
 				<Button size="sm" icon="search" :variant="findOpen ? 'brand' : 'default'" title="Найти и заменить (Ctrl+H)" @click="findOpen ? closeFind() : openFind()">Замена</Button>
@@ -1604,16 +1677,29 @@ onUnmounted(() => {
 			</div>
 		</div>
 
+		<div v-if="showPaste" class="k-grid__paste">
+			<label>
+				Скопируйте диапазон в Excel и нажмите Ctrl+V здесь.
+				<textarea ref="pasteInput" v-model="pastedText" rows="2" placeholder="Данные из Excel"
+					@keydown.esc.stop.prevent="closePaste" />
+			</label>
+			<Button size="sm" :disabled="!pastedText.trim()" @click="applyPastedText">Вставить данные</Button>
+			<Button size="sm" variant="ghost" @click="closePaste">Закрыть</Button>
+		</div>
+
 		<!-- Строка формул как в Excel -->
 		<div class="k-grid__fx">
 			<span class="k-grid__addr" title="Выделенный диапазон">{{ activeAddress }}</span>
 			<span class="k-grid__fx-ic">fx</span>
 			<input
-				v-model="formulaText"
+				:value="formulaText"
 				class="k-grid__fx-in"
 				:disabled="activeColReadonly"
-				placeholder="Значение ячейки (можно вводить формулу, например =2+2)"
-				@keydown.enter.prevent="root?.focus()"
+				placeholder="Значение или формула, например =(2+1)*2"
+				@input="formulaDraft = $event.target.value"
+				@blur="commitFormula"
+				@keydown.enter.prevent="commitFormula(); focusGrid()"
+				@keydown.esc.prevent="formulaDraft = null; focusGrid()"
 			/>
 		</div>
 
@@ -1984,10 +2070,54 @@ onUnmounted(() => {
 	cursor: pointer;
 	user-select: none;
 }
+.k-grid__keyboard {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	opacity: 0;
+	pointer-events: none;
+}
+.k-grid__paste {
+	display: flex;
+	align-items: end;
+	flex-wrap: wrap;
+	gap: var(--gap-sm);
+	padding: var(--gap-sm);
+	background: var(--surface-2);
+}
+.k-grid__paste label {
+	flex: 1 1 240px;
+	font-size: var(--font-size-sm);
+}
+.k-grid__paste textarea {
+	display: block;
+	width: 100%;
+	margin-top: var(--gap-xs);
+	padding: var(--gap-xs);
+	border: 1px solid var(--color-gray);
+	border-radius: var(--radius-sm);
+	background: var(--color-bg);
+	color: var(--color-contrast);
+	font: inherit;
+}
 .k-grid__scroll {
 	overflow: auto;
 	max-height: 66vh;
 	position: relative;
+	scrollbar-width: auto;
+	scrollbar-color: var(--color-gray) var(--surface-2);
+}
+.k-grid__scroll::-webkit-scrollbar {
+	width: 14px;
+	height: 14px;
+}
+.k-grid__scroll::-webkit-scrollbar-track {
+	background: var(--surface-2);
+}
+.k-grid__scroll::-webkit-scrollbar-thumb {
+	background: var(--color-gray);
+	border: 2px solid var(--surface-2);
+	border-radius: 8px;
 }
 .k-grid.is-embedded .k-grid__scroll {
 	max-height: 36vh;

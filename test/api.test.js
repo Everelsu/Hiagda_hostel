@@ -135,6 +135,37 @@ test("бронь создаётся, пересекающаяся — откло
 	assert.equal(overlap.status, 409, "пересечение по датам должно давать конфликт")
 })
 
+test("массовое размещение проверяет периоды, вахтовика и откатывает новые профили при конфликте", async () => {
+	const callAsAdmin = (method, url, body) => call(method, url, { token: adminToken, body })
+	const timeline = await callAsAdmin("GET", "/housing/placement-timeline?from=2026-09-01&to=2026-09-20")
+	assert.equal(timeline.status, 200)
+	assert.ok(timeline.json.stays.some(stay => stay.bed_id === bedId && stay.resident_id === residentId))
+	const otherBed = timeline.json.beds.find(bed => bed.bed_id !== bedId).bed_id
+	const overlap = { bed_id: otherBed, resident_id: residentId, date_from: "2026-09-02", date_to: "2026-09-03" }
+	const single = await callAsAdmin("POST", "/placements", overlap)
+	assert.equal(single.status, 409)
+	assert.match(single.json.error, /уже есть размещение/i)
+	const profile = { full_name: "Тест Массового Заселения", tab_number: "BULK-TEST-1" }
+	const items = [
+		{ resident: profile, bed_id: otherBed, date_from: "2026-09-01", date_to: "2026-09-02" },
+		overlap,
+	]
+	const bulk = await callAsAdmin("POST", "/placements/bulk", { items })
+	assert.equal(bulk.status, 409)
+	assert.match(bulk.json.error, /Строка 2/)
+	const db = require("../server/db")
+	assert.equal(await db.prepare("SELECT id FROM residents WHERE tab_number = ?").get(profile.tab_number), undefined)
+
+	items[1] = { ...items[0], date_from: "2026-09-02", date_to: "2026-09-04" }
+	const success = await callAsAdmin("POST", "/placements/bulk", { items })
+	assert.equal(success.status, 200, JSON.stringify(success.json))
+	assert.equal(success.json.created, 2)
+	const created = await db.prepare("SELECT id FROM residents WHERE tab_number = ?").get(profile.tab_number)
+	assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM placements WHERE resident_id = ?").get(created.id)).n, 2)
+	await db.prepare("DELETE FROM placements WHERE resident_id = ?").run(created.id)
+	await db.prepare("DELETE FROM residents WHERE id = ?").run(created.id)
+})
+
 test("пересменка: заезд в день выезда предыдущего — разрешён", async () => {
 	const back2back = await call("POST", "/placements", {
 		token: adminToken,

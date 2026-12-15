@@ -6,8 +6,9 @@
  */
 import { ref, computed, watch, onMounted } from "vue"
 import { api, post } from "@/api/client"
-import { today, addDays, nightsBetween, nightsWord } from "@/utils/date"
+import { today, addDays, dm } from "@/utils/date"
 import { toast } from "@/toast"
+import { availability, makePlacementPlan, overlaps, pastedDate, validPeriod } from "@/utils/placement-plan.mjs"
 import Modal from "@/components/Modal.vue"
 import Icon from "@/components/Icon.vue"
 import { Field, Input, Select, Button, Chip, SegmentedControl, DateRange, EmptyState, Skeleton, GridEditor } from "@/ui"
@@ -25,7 +26,9 @@ const saving = ref(false)
 const residents = ref([])
 const rotations = ref([])
 const hotels = ref([])
-const freeBeds = ref([])
+const timeline = ref({ beds: [], stays: [], blocks: [] })
+const timelineError = ref("")
+let requestNumber = 0
 
 // Шаг 1: выбор людей (если пришли с уже выделенными ID — сразу открываем Шаг 2)
 const step = ref(props.initialResidentIds?.length ? 2 : 1)
@@ -42,16 +45,27 @@ const pasteGridCols = [
 	{ key: "tab_number", label: "Таб. №", width: "110px" },
 	{ key: "company", label: "Организация", width: "160px" },
 	{ key: "department", label: "Подразделение", width: "170px" },
+	{ key: "date_from", label: "Заезд", width: "110px" },
+	{ key: "date_to", label: "Выезд", width: "110px" },
 ]
 const pasteGridInit = ref([])
 const pasteDraft = ref([])
-const defaultPasteRow = () => ({ full_name: "", tab_number: "", company: "", department: "" })
+const defaultPasteRow = () => ({ full_name: "", tab_number: "", company: "", department: "", date_from: "", date_to: "" })
 
 // Шаг 2: параметры заселения и автоподбора
 const dateFrom = ref(today())
 const dateTo = ref(addDays(today(), 15))
 const stage = ref("expected")
 const hotelId = ref(props.initialHotelId ? String(props.initialHotelId) : "")
+const useOtherHotels = ref(false)
+const overrides = ref({})
+const manual = ref(new Map())
+const excluded = ref(new Set())
+const periodEditor = ref(null)
+const roomPicker = ref(null)
+const bedQuery = ref("")
+const bedLimit = ref(30)
+const onlyProblems = ref(false)
 const useHomeBeds = ref(true)
 const groupByTeam = ref(true)
 const roomOrder = ref("empty_first") // empty_first | dense
@@ -62,7 +76,6 @@ const previewLimit = ref(80)
 const norm = (s) => String(s || "").toLowerCase().replace(/ё/g, "е").trim()
 const collator = new Intl.Collator("ru", { numeric: true, sensitivity: "base" })
 const rotationById = computed(() => new Map(rotations.value.map((r) => [r.id, r])))
-const nights = computed(() => nightsBetween(dateFrom.value, dateTo.value))
 
 const sourceOptions = [
 	{ value: "pick", label: "Выбрать из базы" },
@@ -111,8 +124,11 @@ const parsedPaste = computed(() => {
 	const byTab = new Map()
 	const byName = new Map()
 	for (const r of residents.value) {
-		if (r.tab_number) byTab.set(norm(r.tab_number), r)
-		byName.set(norm(r.full_name), r)
+		const tab = norm(r.tab_number)
+		if (tab) byTab.set(tab, byTab.has(tab) ? null : r)
+		const name = norm(r.full_name)
+		if (!byName.has(name)) byName.set(name, [])
+		byName.get(name).push(r)
 	}
 	const out = []
 	const seen = new Set()
@@ -123,12 +139,23 @@ const parsedPaste = computed(() => {
 		const tab_number = String(row.tab_number || "").trim()
 		const company = String(row.company || "").trim()
 		const department = String(row.department || "").trim()
-		const matched = (tab_number && byTab.get(norm(tab_number))) || byName.get(norm(full_name)) || null
-		const key = matched ? `id:${matched.id}` : `new:${i}:${norm(full_name)}`
+		const tab = norm(tab_number)
+		const name = norm(full_name)
+		const names = byName.get(name) || []
+		const exact = tab && byTab.get(tab)
+		const ambiguous = !exact && ((tab && byTab.has(tab)) || names.length > 1 || (tab && names[0]?.tab_number))
+		const matched = ambiguous ? null : exact || names[0]
+		const date_from = pastedDate(row.date_from)
+		const date_to = pastedDate(row.date_to)
+		const identity = matched ? `id:${matched.id}` : tab ? `tab:${tab}` : `name:${name}`
+		const key = `${identity}:${date_from}:${date_to}`
 		if (seen.has(key)) continue
 		seen.add(key)
-		if (matched) out.push({ key, resident: matched, isNew: false })
-		else out.push({ key, resident: { id: null, full_name, tab_number, company, department, rotation: null }, isNew: true })
+		out.push({
+			key, isNew: !matched, date_from, date_to, identity,
+			inputError: ambiguous ? "Неоднозначный профиль: проверьте ФИО и табельный номер в Excel" : "",
+			resident: matched || { id: null, full_name, tab_number, company, department, rotation: null },
+		})
 	}
 	return out
 })
@@ -138,89 +165,61 @@ const chosenPeople = computed(() => {
 	return residents.value.filter((r) => pickedIds.value.has(r.id)).map((r) => ({ key: `id:${r.id}`, resident: r, isNew: false }))
 })
 
-async function loadFreeBeds() {
-	if (!(nights.value >= 1)) {
-		freeBeds.value = []
+const planPeople = computed(() => chosenPeople.value.filter(row => !excluded.value.has(row.key)).map(row => {
+	const period = overrides.value[row.key] || row
+	const custom = period.date_from || period.date_to
+	return { ...row, date_from: custom ? period.date_from : dateFrom.value, date_to: custom ? period.date_to : dateTo.value }
+}))
+const bounds = computed(() => {
+	let from = dateFrom.value
+	let to = dateTo.value
+	if (!validPeriod(from, to)) { from = ""; to = "" }
+	for (const row of planPeople.value) {
+		if (!validPeriod(row.date_from, row.date_to)) continue
+		if (!from || row.date_from < from) from = row.date_from
+		if (!to || row.date_to > to) to = row.date_to
+	}
+	return from && to ? `${from}:${to}` : ""
+})
+async function loadTimeline() {
+	const request = ++requestNumber
+	loadingBeds.value = Boolean(bounds.value)
+	timelineError.value = ""
+	if (!bounds.value) {
+		timeline.value = { beds: [], stays: [], blocks: [] }
+		buildPlan()
 		return
 	}
-	loadingBeds.value = true
 	try {
-		const qs = new URLSearchParams({ from: dateFrom.value, to: dateTo.value })
-		if (hotelId.value) qs.set("hotel_id", hotelId.value)
-		freeBeds.value = await api("/housing/free-beds?" + qs)
+		const [from, to] = bounds.value.split(":")
+		const result = await api("/housing/placement-timeline?" + new URLSearchParams({ from, to }))
+		if (request === requestNumber) timeline.value = result
 	} catch (e) {
-		toast.error(e.message)
-		freeBeds.value = []
+		if (request === requestNumber) {
+			timeline.value = { beds: [], stays: [], blocks: [] }
+			timelineError.value = e.message
+		}
 	} finally {
-		loadingBeds.value = false
+		if (request === requestNumber) {
+			loadingBeds.value = false
+			buildPlan()
+		}
 	}
 }
-
 function buildPlan() {
-	const people = [...chosenPeople.value]
-	const freeById = new Map(freeBeds.value.map((b) => [b.bed_id, b]))
-	const usedBeds = new Set()
-	const result = []
-	const remaining = []
-
-	for (const item of people) {
-		const hb = item.resident.home_bed_id
-		if (useHomeBeds.value && hb && freeById.has(hb) && !usedBeds.has(hb)) {
-			usedBeds.add(hb)
-			result.push({ ...item, bedId: hb, reason: "home" })
-		} else {
-			remaining.push(item)
-		}
-	}
-
-	if (groupByTeam.value) {
-		remaining.sort(
-			(a, b) =>
-				collator.compare(a.resident.company || "я", b.resident.company || "я") ||
-				collator.compare(a.resident.department || "я", b.resident.department || "я") ||
-				collator.compare(a.resident.full_name, b.resident.full_name),
-		)
-	}
-
-	const pool = freeBeds.value.filter((b) => !usedBeds.has(b.bed_id))
-	pool.sort((a, b) => {
-		const aEmpty = a.room_free_count === a.room_capacity ? 1 : 0
-		const bEmpty = b.room_free_count === b.room_capacity ? 1 : 0
-		if (roomOrder.value === "empty_first") {
-			if (aEmpty !== bEmpty) return bEmpty - aEmpty
-		} else {
-			if (aEmpty !== bEmpty) return aEmpty - bEmpty
-			if (a.room_free_count !== b.room_free_count) return a.room_free_count - b.room_free_count
-		}
-		return (
-			collator.compare(a.hotel_name, b.hotel_name) ||
-			(a.floor - b.floor) ||
-			collator.compare(a.room_number, b.room_number) ||
-			(a.bed_id - b.bed_id)
-		)
+	plan.value = makePlacementPlan(planPeople.value, timeline.value, {
+		hotelId: hotelId.value, useOtherHotels: useOtherHotels.value, useHomeBeds: useHomeBeds.value,
+		roomOrder: roomOrder.value, groupByTeam: groupByTeam.value, manual: manual.value,
 	})
-
-	let idx = 0
-	for (const item of remaining) {
-		const bed = pool[idx++]
-		if (bed) {
-			usedBeds.add(bed.bed_id)
-			result.push({ ...item, bedId: bed.bed_id, reason: "auto" })
-		} else {
-			result.push({ ...item, bedId: null, reason: "none" })
-		}
-	}
-
-	result.sort((a, b) => (a.bedId ? 1 : 0) - (b.bedId ? 1 : 0))
-	plan.value = result
-	previewLimit.value = 80
 }
 
 async function goToStep2() {
 	if (!chosenPeople.value.length) return toast.error("Сначала выберите хотя бы одного человека")
+	if (chosenPeople.value.length > 1000) return toast.error("За один раз выберите не больше 1000 строк")
+	excluded.value = new Set()
+	previewLimit.value = 80
 	step.value = 2
-	await loadFreeBeds()
-	buildPlan()
+	await loadTimeline()
 }
 
 onMounted(async () => {
@@ -230,36 +229,73 @@ onMounted(async () => {
 		hotels.value = hts
 		rotations.value = rots || []
 		if (step.value === 2) {
-			await loadFreeBeds()
-			buildPlan()
+			await loadTimeline()
 		}
 	} finally {
 		loading.value = false
 	}
 })
 
-watch([dateFrom, dateTo, hotelId], async () => {
-	if (step.value !== 2) return
-	await loadFreeBeds()
-	buildPlan()
+watch(bounds, () => {
+	if (step.value === 2) loadTimeline()
 })
-watch([useHomeBeds, groupByTeam, roomOrder], () => {
-	if (step.value === 2) buildPlan()
+watch([planPeople, hotelId, useOtherHotels, useHomeBeds, groupByTeam, roomOrder], () => {
+	if (step.value === 2 && !loadingBeds.value) buildPlan()
+})
+watch([step, source], (_, [previousStep, previousSource]) => {
+	if (previousStep === 1 && previousSource === "paste") {
+		pasteGridInit.value = pasteDraft.value.map(({ full_name, tab_number, company, department, date_from, date_to }, i) => ({
+			id: i + 1, full_name, tab_number, company, department, date_from, date_to,
+		}))
+	}
 })
 
-const bedById = computed(() => new Map(freeBeds.value.map((b) => [b.bed_id, b])))
-const usedBedIds = computed(() => new Set(plan.value.map((x) => x.bedId).filter(Boolean)))
-
-function bedOptionsFor(row) {
-	return freeBeds.value.filter((b) => b.bed_id === row.bedId || !usedBedIds.value.has(b.bed_id))
+const bedById = computed(() => new Map(timeline.value.beds.map(bed => [bed.bed_id, bed])))
+const bedLabel = bed => bed ? `${bed.hotel_name} · № ${bed.room_number} · ${bed.bed_label}` : "Не назначено"
+const visiblePlan = computed(() => onlyProblems.value ? plan.value.filter(row => row.warning || !row.bedId) : plan.value)
+const outsideCount = computed(() => hotelId.value ? plan.value.filter(row => row.bedId &&
+	bedById.value.get(row.bedId)?.hotel_id !== Number(hotelId.value)).length : 0)
+const pickerRow = computed(() => plan.value.find(row => row.key === roomPicker.value))
+const availableChoices = computed(() => {
+	const row = pickerRow.value
+	if (!row || row.reason === "blocked") return []
+	const { bedBusy } = availability(timeline.value)
+	const occupied = new Set(plan.value.filter(other => other !== row && other.bedId && overlaps(other, row)).map(other => other.bedId))
+	const tokens = norm(bedQuery.value).split(/\s+/).filter(Boolean)
+	return timeline.value.beds.filter(bed =>
+		(!hotelId.value || useOtherHotels.value || bed.hotel_id === Number(hotelId.value)) &&
+		!occupied.has(bed.bed_id) && !bedBusy(row, bed) &&
+		tokens.every(token => norm(bedLabel(bed)).includes(token)),
+	)
+})
+function pickRoom(row) {
+	roomPicker.value = row.key
+	bedQuery.value = ""
+	bedLimit.value = 30
 }
-function onManualBed(row, nextVal) {
-	const bid = nextVal ? Number(nextVal) : null
-	row.bedId = bid
-	row.reason = bid ? "manual" : "none"
+function onManualBed(row, id) {
+	manual.value.set(row.key, id)
+	roomPicker.value = null
+	buildPlan()
+}
+function resetManualBed(row) {
+	manual.value.delete(row.key)
+	roomPicker.value = null
+	buildPlan()
 }
 function removeFromPlan(key) {
-	plan.value = plan.value.filter((x) => x.key !== key)
+	excluded.value.add(key)
+	if (roomPicker.value === key) roomPicker.value = null
+	if (periodEditor.value?.key === key) periodEditor.value = null
+}
+function editPeriod(row) {
+	periodEditor.value = { key: row.key, date_from: row.date_from, date_to: row.date_to }
+}
+function applyPeriod(reset = false) {
+	const { key, date_from, date_to } = periodEditor.value
+	if (!reset && !validPeriod(date_from, date_to)) return toast.error("Выезд должен быть позже заезда")
+	overrides.value[key] = reset ? { date_from: "", date_to: "" } : { date_from, date_to }
+	periodEditor.value = null
 }
 
 const stats = computed(() => {
@@ -268,10 +304,10 @@ const stats = computed(() => {
 	let none = 0
 	let created = 0
 	for (const r of plan.value) {
-		if (r.isNew) created++
+		if (r.isNew && r.bedId) created++
 		if (!r.bedId) none++
 		else if (r.reason === "home") home++
-		else auto++
+		else if (r.reason === "auto") auto++
 	}
 	return { total: plan.value.length, ready: plan.value.length - none, home, auto, none, created }
 })
@@ -279,33 +315,23 @@ const stats = computed(() => {
 async function submit() {
 	const ready = plan.value.filter((r) => r.bedId)
 	if (!ready.length) return toast.error("Нет ни одного человека с назначенным местом")
-	if (!(nights.value >= 1)) return toast.error("Выезд должен быть позже заезда")
+	if (loadingBeds.value || timelineError.value || periodEditor.value) return
 	saving.value = true
 	try {
-		for (const r of ready) {
-			if (!r.resident.id) {
-				const created = await post("/residents", {
-					full_name: r.resident.full_name,
-					tab_number: r.resident.tab_number || null,
-					company: r.resident.company || null,
-					department: r.resident.department || null,
-				})
-				r.resident.id = created.id
-			}
-		}
-		const items = ready.map((r) => ({
-			resident_id: r.resident.id,
-			bed_id: r.bedId,
-			date_from: dateFrom.value,
-			date_to: dateTo.value,
-			stage: stage.value,
+		const items = ready.map(row => ({
+			resident_id: row.resident.id || undefined,
+			resident: row.resident.id ? undefined : {
+				full_name: row.resident.full_name, tab_number: row.resident.tab_number,
+				company: row.resident.company, department: row.resident.department,
+			},
+			bed_id: row.bedId, date_from: row.date_from, date_to: row.date_to, stage: stage.value,
 		}))
 		const res = await post("/placements/bulk", { items })
 		toast.success(`Заселено вахтовиков: ${res.created}`)
 		emit("saved", res.created)
 	} catch (e) {
 		toast.error(e.message)
-		await loadFreeBeds()
+		await loadTimeline()
 	} finally {
 		saving.value = false
 	}
@@ -387,7 +413,7 @@ async function submit() {
 					@change="pasteDraft = $event"
 				/>
 				<div class="muted" style="font-size: var(--font-size-xs)">
-					Вставьте строки из Excel через <b>Ctrl+V</b> прямо в ячейки (поддерживается протяжка за угол, копирование и редактирование). Существующие профили найдутся по табельному № или ФИО, новые создадутся автоматически.
+					Вставьте строки из Excel через <b>Ctrl+V</b> прямо в ячейки (поддерживается протяжка за угол, копирование и редактирование). Существующие профили найдутся по табельному № или ФИО, новые создадутся при сохранении. Колонки E/F можно заполнить датами заезда и выезда (дд.мм.гггг или гггг-мм-дд).
 				</div>
 			</div>
 		</div>
@@ -395,7 +421,7 @@ async function submit() {
 		<!-- ШАГ 2: ПЕРИОД И РАСПРЕДЕЛЕНИЕ ПО МЕСТАМ -->
 		<div v-else class="bp">
 			<div class="bp-grid">
-				<Field label="Заезд — выезд">
+				<Field label="Период по умолчанию">
 					<DateRange v-model:from="dateFrom" v-model:to="dateTo" style="width: 100%" />
 				</Field>
 				<Field label="Гостиница">
@@ -426,22 +452,30 @@ async function submit() {
 						<option value="empty_first">Сначала пустые номера</option>
 						<option value="dense">Дозаселять плотно</option>
 					</Select>
-					<span class="bp-free muted">
-						Свободно: <b class="contrast">{{ loadingBeds ? "…" : freeBeds.length }}</b> мест
-					</span>
+					<label v-if="hotelId" class="bp-chk">
+						<input v-model="useOtherHotels" type="checkbox" />
+						<span>Искать в других гостиницах, если мест не хватит</span>
+					</label>
 				</div>
 			</div>
 
+			<p v-if="timelineError" class="bp-warning">{{ timelineError }} <Button size="sm" @click="loadTimeline">Обновить места</Button></p>
+			<p v-else-if="loadingBeds" class="muted">Проверяем доступность мест…</p>
 			<div class="bp-stats">
 				<Chip color="var(--color-brand)">Выбрано: {{ stats.total }}</Chip>
 				<Chip v-if="stats.home" color="var(--color-green)" dot>В закреплённые: {{ stats.home }}</Chip>
 				<Chip v-if="stats.auto" color="var(--color-blue)" dot>Подобрано авто: {{ stats.auto }}</Chip>
 				<Chip v-if="stats.created" color="var(--color-orange)">Новых профилей: {{ stats.created }}</Chip>
-				<Chip v-if="stats.none" color="var(--color-red)" dot>Не хватило мест: {{ stats.none }}</Chip>
+				<Chip v-if="stats.none" color="var(--color-red)" dot>Без назначения: {{ stats.none }}</Chip>
+				<Chip v-if="outsideCount" color="var(--color-orange)">В других гостиницах: {{ outsideCount }}</Chip>
+				<label class="bp-chk"><input v-model="onlyProblems" type="checkbox" /> С замечаниями</label>
 			</div>
+			<p v-if="hotelId && !useOtherHotels && stats.none && !loadingBeds" class="muted">
+				Чтобы искать за пределами выбранной гостиницы, включите резервный подбор.
+			</p>
 
 			<div class="bp-list">
-				<div v-for="row in plan.slice(0, previewLimit)" :key="row.key" class="bp-item" :class="{ bad: !row.bedId }">
+				<div v-for="row in visiblePlan.slice(0, previewLimit)" :key="row.key" class="bp-item" :class="{ bad: !row.bedId }">
 					<div class="bp-who">
 						<div class="bp-name">
 							<b>{{ row.resident.full_name }}</b>
@@ -454,22 +488,43 @@ async function submit() {
 						<span v-if="row.reason === 'home'" class="bp-tag bp-tag--home">закреплён</span>
 						<span v-else-if="row.reason === 'auto'" class="bp-tag">авто</span>
 						<span v-else-if="row.reason === 'none'" class="bp-tag bp-tag--bad">нет места</span>
-						<select class="bp-sel" :value="row.bedId || ''" @change="onManualBed(row, $event.target.value)">
-							<option value="">— не заселять —</option>
-							<option v-if="row.bedId && bedById.get(row.bedId)" :value="row.bedId">
-								{{ bedById.get(row.bedId).hotel_name }} · № {{ bedById.get(row.bedId).room_number }} · {{ bedById.get(row.bedId).bed_label }}
-							</option>
-							<option v-for="b in bedOptionsFor(row).filter((x) => x.bed_id !== row.bedId).slice(0, 120)" :key="b.bed_id" :value="b.bed_id">
-								{{ b.hotel_name }} · № {{ b.room_number }} · {{ b.bed_label }}
-							</option>
-						</select>
+						<Button size="sm" :disabled="loadingBeds || row.reason === 'blocked'"
+							@click="roomPicker === row.key ? roomPicker = null : pickRoom(row)">
+							{{ bedLabel(bedById.get(row.bedId)) }}
+						</Button>
+						<Button size="sm" variant="ghost" :disabled="loadingBeds" @click="editPeriod(row)">
+							{{ row.date_from && row.date_to ? `${dm(row.date_from)} – ${dm(row.date_to)}` : "Указать даты" }}
+						</Button>
 						<button type="button" class="bp-rm" title="Убрать из списка" @click="removeFromPlan(row.key)">
 							<Icon name="x" size="0.85rem" />
 						</button>
 					</div>
+					<div v-if="row.warning" class="bp-warning">{{ row.warning }}</div>
+					<div v-if="periodEditor?.key === row.key" class="bp-row bp-editor">
+						<DateRange v-model:from="periodEditor.date_from" v-model:to="periodEditor.date_to" />
+						<Button size="sm" @click="applyPeriod()">Применить даты</Button>
+						<Button size="sm" variant="ghost" @click="applyPeriod(true)">Общий период</Button>
+						<Button size="sm" variant="ghost" @click="periodEditor = null">Отмена</Button>
+					</div>
+					<div v-if="roomPicker === row.key" class="bp-room-picker">
+						<Input v-model="bedQuery" clearable placeholder="Найти гостиницу, номер или место" @update:model-value="bedLimit = 30" />
+						<div class="bp-row">
+							<span class="muted">Подходит: {{ availableChoices.length }}</span>
+							<Button v-if="manual.has(row.key)" size="sm" variant="ghost" @click="resetManualBed(row)">Автоподбор</Button>
+							<Button size="sm" variant="ghost" @click="onManualBed(row, null)">Не заселять</Button>
+							<Button size="sm" variant="ghost" @click="roomPicker = null">Закрыть</Button>
+						</div>
+						<div class="bp-room-options">
+							<button v-for="bed in availableChoices.slice(0, bedLimit)" :key="bed.bed_id" type="button"
+								class="bp-room-option" :disabled="loadingBeds" @click="onManualBed(row, bed.bed_id)">
+								{{ bedLabel(bed) }}
+							</button>
+						</div>
+						<Button v-if="availableChoices.length > bedLimit" size="sm" variant="ghost" @click="bedLimit += 30">Ещё варианты</Button>
+					</div>
 				</div>
-				<button v-if="plan.length > previewLimit" type="button" class="bp-more" @click="previewLimit += 80">
-					Показать ещё {{ Math.min(80, plan.length - previewLimit) }} из {{ plan.length - previewLimit }}
+				<button v-if="visiblePlan.length > previewLimit" type="button" class="bp-more" @click="previewLimit += 80">
+					Показать ещё {{ Math.min(80, visiblePlan.length - previewLimit) }} из {{ visiblePlan.length - previewLimit }}
 				</button>
 			</div>
 		</div>
@@ -477,15 +532,15 @@ async function submit() {
 		<template #foot>
 			<Button v-if="step === 2" variant="ghost" icon="chevron-left" @click="step = 1">Назад к выбору</Button>
 			<span class="muted" style="font-size: var(--font-size-xs); margin-right: auto">
-				<template v-if="step === 1">Отметьте людей или нажмите «Выбрать всех по фильтру»</template>
+				<template v-if="step === 1">{{ source === "paste" ? "Вставьте список клавишами Ctrl+V" : "Отметьте людей или нажмите «Выбрать всех по фильтру»" }}</template>
 				<template v-else-if="stats.none">Люди без места будут пропущены. Остальных ({{ stats.ready }}) заселим одним нажатием.</template>
-				<template v-else>Готово к заселению: {{ stats.ready }} чел. на {{ nights }} {{ nightsWord(nights) }}</template>
+				<template v-else>Готово к заселению: {{ stats.ready }} чел.</template>
 			</span>
 			<Button variant="ghost" @click="emit('close')">Отмена</Button>
 			<Button v-if="step === 1" variant="primary" :disabled="!chosenPeople.length" @click="goToStep2">
 				Подобрать места ({{ chosenPeople.length }})
 			</Button>
-			<Button v-else variant="primary" icon="check" :loading="saving" :disabled="!stats.ready" @click="submit">
+			<Button v-else variant="primary" icon="check" :loading="saving" :disabled="!stats.ready || loadingBeds || !!timelineError || !!periodEditor" @click="submit">
 				Заселить ({{ stats.ready }})
 			</Button>
 		</template>
@@ -493,6 +548,20 @@ async function submit() {
 </template>
 
 <style scoped>
+.bp-warning { color: var(--color-orange); font-size: var(--font-size-sm); }
+.bp-editor, .bp-room-picker, .bp-item > .bp-warning { flex-basis: 100%; }
+.bp-room-picker { display: grid; gap: var(--gap-xs); min-width: 0; }
+.bp-room-options { max-height: 12rem; overflow: auto; display: grid; }
+.bp-room-option {
+	text-align: left;
+	padding: var(--gap-xs) var(--gap-sm);
+	color: var(--color-contrast);
+	background: var(--color-bg);
+	border: 1px solid var(--color-divider);
+	cursor: pointer;
+}
+.bp-room-option:hover, .bp-room-option:focus-visible { background: var(--color-raised-bg); }
+
 .bp-steps {
 	display: flex;
 	align-items: center;
@@ -628,6 +697,7 @@ async function submit() {
 }
 .bp-item {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
 	justify-content: space-between;
 	gap: var(--gap-sm);
@@ -643,7 +713,7 @@ async function submit() {
 }
 .bp-who {
 	min-width: 0;
-	flex: 1;
+	flex: 1 1 12rem;
 }
 .bp-name {
 	display: flex;
@@ -664,7 +734,8 @@ async function submit() {
 	display: flex;
 	align-items: center;
 	gap: 6px;
-	flex-shrink: 0;
+	flex-wrap: wrap;
+	min-width: 0;
 }
 .bp-tag {
 	font-size: 10px;
@@ -683,18 +754,6 @@ async function submit() {
 .bp-tag--bad {
 	background: color-mix(in srgb, var(--color-red) 16%, transparent);
 	color: var(--color-red);
-}
-.bp-sel {
-	width: 12.5rem;
-	max-width: 36vw;
-	height: 1.9rem;
-	padding: 0 6px;
-	border: 1px solid var(--color-button-border);
-	border-radius: var(--radius-sm);
-	background: var(--color-raised-bg);
-	color: var(--color-contrast);
-	font: inherit;
-	font-size: var(--font-size-xs);
 }
 .bp-rm {
 	width: 24px;

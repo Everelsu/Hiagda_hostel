@@ -39,6 +39,11 @@ const addDays = (date, n) => {
 }
 // Период брони полуоткрытый: ночи с date_from по date_to − 1. В день выезда место уже свободно.
 const nights = (from, to) => Math.round((new Date(`${to}T00:00:00`) - new Date(`${from}T00:00:00`)) / 86400000)
+function isCalendarDate(value) {
+	if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith("0000")) return false
+	const date = new Date(value + "T00:00:00Z")
+	return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value
+}
 // Естественная сортировка номеров комнат: 1, 2, 10, 101, 101А, 109, 110… (без переполнения bigint)
 const roomNumOrder = (col = "r.number") =>
 	`CASE WHEN ${col} ~ '^\\d{1,18}($|\\D)' THEN substring(${col} FROM '^\\d+')::bigint END NULLS LAST, ${col}`
@@ -124,6 +129,9 @@ if (ldap.users.size && process.env.LDAP_TRUSTED_PROXY) {
 app.use(cors())
 app.disable("x-powered-by")
 app.use((_req, res, next) => { res.set("X-Content-Type-Options", "nosniff"); next() })
+const bulkJson = express.json({ limit: "1mb", inflate: false })
+app.patch(["/api/rooms/bulk", "/api/residents/bulk"], bulkJson)
+app.post("/api/placements/bulk", bulkJson)
 app.use(express.json({ inflate: false }))
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 1, fieldSize: 4096, parts: 3 } })
@@ -273,6 +281,7 @@ const AUDIT_LABELS = [
 ]
 const AUDIT_VERB = { POST: "создание", PUT: "изменение", DELETE: "удаление" }
 function auditSummary(req) {
+	if (req.path === "/import/residents/ldap") return req.query.dry === "1" ? "Предпросмотр импорта профилей из LDAP" : "Импорт профилей из LDAP"
 	const entity = (AUDIT_LABELS.find(([re]) => re.test(req.path)) || [, "Запись"])[1];
 	if (entity === "Заявка на ремонт" && req.method === "POST") return "Подана заявка на ремонт";
 	if (entity === "Резервная копия" && req.path.endsWith("/restore")) return "Восстановление из резервной копии";
@@ -2051,21 +2060,17 @@ api.post("/rooms/:id/blocks", requireRepair, async (req, res) => {
 	const { date_from, date_to, reason } = req.body || {}
 	if (!date_from || !date_to) return res.status(400).json({ error: "Укажите период ремонта" })
 	if (date_to < date_from) return res.status(400).json({ error: "Дата окончания раньше начала" })
-	if (!await db.prepare("SELECT id FROM rooms WHERE id = ?").get(req.params.id)) return res.status(404).json({ error: "Номер не найден" })
-	// Ремонт снимает с продажи весь номер, поэтому уже стоящие на эти ночи брони надо
-	// сначала перенести — иначе человек окажется в номере, которого «нет».
-	const busy = (await db
-		.prepare(
+	const info = await db.tx(async tx => {
+		const room = await tx.prepare("SELECT id FROM rooms WHERE id = ? FOR UPDATE").get(req.params.id)
+		if (!room) throw Object.assign(new Error("Номер не найден"), { status: 404 })
+		const busy = (await tx.prepare(
 			`SELECT COUNT(*) c FROM placements p JOIN beds b ON b.id = p.bed_id
 			 WHERE b.room_id = ? AND p.stage <> 'cancelled' AND p.date_from <= ? AND p.date_to > ?`,
-		)
-		.get(req.params.id, date_to, date_from)).c
-	if (busy) {
-		return res.status(409).json({ error: `На эти даты в номере есть брони (${busy}). Перенесите или отмените их перед ремонтом.` })
-	}
-	const info = await db
-		.prepare("INSERT INTO room_blocks (room_id, date_from, date_to, reason) VALUES (?,?,?,?)")
-		.run(req.params.id, date_from, date_to, reason || null)
+		).get(req.params.id, date_to, date_from)).c
+		if (busy) throw Object.assign(new Error(`На эти даты в номере есть брони (${busy}). Сначала перенесите или отмените их.`), { status: 409 })
+		return tx.prepare("INSERT INTO room_blocks (room_id, date_from, date_to, reason) VALUES (?,?,?,?)")
+			.run(req.params.id, date_from, date_to, reason || null)
+	})
 	broadcastToStaff("rack:changed", { hotelId: await roomHotelId(req.params.id) })
 	res.json({ id: info.lastInsertRowid })
 })
@@ -2379,6 +2384,36 @@ async function findBlock(bedId, from, to, conn = db) {
 		.get(bedId, to, from)
 }
 
+// Ремонт берёт исключительную блокировку номера, размещения — разделяемую.
+async function lockPlacementTargets(tx, bedIds, residentIds) {
+	const beds = [...new Set(bedIds.map(Number))].sort((a, b) => a - b)
+	await tx.query(
+		"SELECT id FROM rooms WHERE id IN (SELECT room_id FROM beds WHERE id = ANY($1::int[])) ORDER BY id FOR SHARE",
+		[beds],
+	)
+	for (const id of [...new Set(residentIds.filter(Boolean).map(Number))].sort((a, b) => a - b)) {
+		await tx.query("SELECT pg_advisory_xact_lock(415092004, $1::int)", [id])
+	}
+	for (const id of beds) await tx.query("SELECT pg_advisory_xact_lock(415092003, $1::int)", [id])
+}
+
+async function checkPlacement(tx, { bed_id, resident_id, date_from, date_to }, excludeId = 0, prefix = "") {
+	const reject = text => { throw Object.assign(new Error(prefix + text), { status: 409 }) }
+	const conflict = await findConflict(bed_id, date_from, date_to, excludeId, tx)
+	if (conflict) reject(`Место занято: ${conflict.who} (${conflict.date_from} – ${conflict.date_to})`)
+	const block = await findBlock(bed_id, date_from, date_to, tx)
+	if (block) reject(`Номер на ремонте: ${block.date_from} – ${block.date_to}`)
+	if (!resident_id) return
+	const stay = await tx.prepare(
+		`SELECT p.date_from, p.date_to, h.name AS hotel_name, rm.number AS room_number
+		 FROM placements p JOIN beds b ON b.id = p.bed_id JOIN rooms rm ON rm.id = b.room_id
+		 JOIN hotels h ON h.id = rm.hotel_id
+		 WHERE p.resident_id = ? AND p.id <> ? AND p.stage <> 'cancelled' AND p.date_from < ? AND p.date_to > ?
+		 LIMIT 1`,
+	).get(resident_id, excludeId, date_to, date_from)
+	if (stay) reject(`У вахтовика уже есть размещение: ${stay.hotel_name}, № ${stay.room_number} (${stay.date_from} – ${stay.date_to})`)
+}
+
 // Статус, привязанный к стадии (цвет ленты). Нет привязки — null.
 const statusForStage = async (stage) => (await db.prepare("SELECT id FROM statuses WHERE stage = ?").get(stage))?.id ?? null
 // Какой статус поставить брони: свой (метка без привязки к стадии) — оставляем,
@@ -2412,12 +2447,8 @@ api.post("/placements", requireRole("editor"), async (req, res) => {
 	if (sysNew) return res.status(400).json({ error: systemStatusError(sysNew) })
 	if (!(nights(date_from, date_to) >= 1)) return res.status(400).json({ error: "Выезд должен быть позже заезда: бронь — минимум одна ночь" })
  const info = await db.tx(async (tx) => {
-  // Сначала занимаем место, затем проверяем период: конкуренты не входят одновременно в EXCLUDE-индекс.
-  await tx.query("SELECT pg_advisory_xact_lock(415092003, $1::int)", [bed_id])
-  const conflict = await findConflict(bed_id, date_from, date_to, null, tx)
-  if (conflict) throw Object.assign(new Error(`Место занято: ${conflict.who} (${conflict.date_from} – ${conflict.date_to})`), { status: 409 })
-  const block = await findBlock(bed_id, date_from, date_to, tx)
-  if (block) throw Object.assign(new Error(`Номер на ремонте: ${block.date_from} – ${block.date_to}`), { status: 409 })
+  await lockPlacementTargets(tx, [bed_id], [resident_id])
+  if (stage !== "cancelled") await checkPlacement(tx, { bed_id, resident_id, date_from, date_to })
   return tx.prepare("INSERT INTO placements (bed_id, resident_id, status_id, stage, date_from, date_to, comment) VALUES (?,?,?,?,?,?,?)")
    .run(bed_id, resident_id || null, status_id, stage, date_from, date_to, comment || null)
  })
@@ -2476,37 +2507,55 @@ api.get("/housing/free-beds", async (req, res) => {
 	res.json(rows.map((r) => ({ ...r, room_free_count: freeByRoom.get(r.room_id) || 1 })))
 })
 
-// Массовое транзакционное заселение (до 500 человек за один запрос)
+// Для разных периодов отдаём занятость внутри общего диапазона, а не только места,
+// свободные в течение всего диапазона.
+api.get("/housing/placement-timeline", requireRole("editor"), async (req, res) => {
+	const { from, to } = req.query
+	if (!isCalendarDate(from) || !isCalendarDate(to) || from >= to) {
+		return res.status(400).json({ error: "Укажите корректные даты заезда и выезда" })
+	}
+	const [beds, stays, blocks] = await Promise.all([
+		db.prepare(
+			`SELECT b.id AS bed_id, b.label AS bed_label, rm.id AS room_id, rm.number AS room_number, rm.floor,
+			 h.id AS hotel_id, h.name AS hotel_name
+			 FROM beds b JOIN rooms rm ON rm.id = b.room_id JOIN hotels h ON h.id = rm.hotel_id
+			 ORDER BY h.name, rm.floor, ${roomNumOrder("rm.number")}, b.id`,
+		).all(),
+		db.prepare(
+			`SELECT bed_id, resident_id, date_from, date_to FROM placements
+			 WHERE stage <> 'cancelled' AND date_from < ? AND date_to > ?`,
+		).all(to, from),
+		db.prepare("SELECT room_id, date_from, date_to FROM room_blocks WHERE date_from < ? AND date_to >= ?").all(to, from),
+	])
+	res.json({ beds, stays, blocks })
+})
+
+// Массовое транзакционное заселение
 api.post("/placements/bulk", requireRole("editor"), async (req, res) => {
 	const items = Array.isArray(req.body?.items) ? req.body.items : []
 	if (!items.length) return res.status(400).json({ error: "Список заселения пуст" })
 	if (items.length > 1000) return res.status(400).json({ error: "За один раз можно заселить не больше 1000 человек" })
 
 	const normalized = []
-	const seenBeds = new Set()
 	for (let i = 0; i < items.length; i++) {
 		const it = items[i] || {}
 		const bed_id = Number(it.bed_id)
-		const resident_id = Number(it.resident_id)
-		const date_from = String(it.date_from || "")
-		const date_to = String(it.date_to || "")
-		const stage = it.stage || "expected"
+		const resident_id = Number(it.resident_id) || null
+		const profile = it.resident
+		const { date_from, date_to, stage = "expected" } = it
 		const comment = it.comment ? String(it.comment) : null
-		if (!bed_id || !resident_id || !date_from || !date_to) {
-			return res.status(400).json({ error: `Строка ${i + 1}: заполните вахтовика, место и даты` })
+		const validId = id => Number.isInteger(id) && id > 0 && id <= 2147483647
+		if (!validId(bed_id) || (resident_id ? !validId(resident_id) :
+			!profile || typeof profile.full_name !== "string" || !profile.full_name.trim())) {
+			return res.status(400).json({ error: `Строка ${i + 1}: заполните вахтовика и место` })
 		}
 		if (!STAGES.includes(stage) || stage === "cancelled") {
 			return res.status(400).json({ error: `Строка ${i + 1}: недопустимое состояние брони` })
 		}
-		if (!(nights(date_from, date_to) >= 1)) {
+		if (!isCalendarDate(date_from) || !isCalendarDate(date_to) || date_from >= date_to) {
 			return res.status(400).json({ error: `Строка ${i + 1}: выезд должен быть позже заезда` })
 		}
-		const bedKey = `${bed_id}:${date_from}:${date_to}`
-		if (seenBeds.has(bedKey)) {
-			return res.status(409).json({ error: `Строка ${i + 1}: место указано дважды в одном списке` })
-		}
-		seenBeds.add(bedKey)
-		normalized.push({ bed_id, resident_id, date_from, date_to, stage, comment })
+		normalized.push({ bed_id, resident_id, profile, date_from, date_to, stage, comment })
 	}
 
 	const statusByStage = new Map()
@@ -2518,23 +2567,37 @@ api.post("/placements/bulk", requireRole("editor"), async (req, res) => {
 
 	const hotelIds = new Set()
 	await db.tx(async (tx) => {
-		// Блокируем места в отсортированном порядке — исключаем взаимные блокировки
-		const lockBeds = [...new Set(normalized.map((x) => x.bed_id))].sort((a, b) => a - b)
-		for (const bid of lockBeds) {
-			await tx.query("SELECT pg_advisory_xact_lock(415092003, $1::int)", [bid])
-		}
-		for (const it of normalized) {
-			const conflict = await findConflict(it.bed_id, it.date_from, it.date_to, null, tx)
-			if (conflict) {
-				throw Object.assign(new Error(`Место занято: ${conflict.who} (${conflict.date_from} – ${conflict.date_to})`), { status: 409 })
+		const profileKeys = normalized.filter(it => !it.resident_id).flatMap(({ profile }) => {
+			const name = profile.full_name.trim().toLowerCase()
+			const tab = String(profile.tab_number || "").trim().toLowerCase()
+			return tab ? [`tab:${tab}`, `name:${name}`] : [`name:${name}`]
+		})
+		const profileLocks = await tx.query("SELECT DISTINCT hashtext(k) AS id FROM unnest($1::text[]) AS keys(k) ORDER BY id", [profileKeys])
+		for (const { id } of profileLocks.rows) await tx.query("SELECT pg_advisory_xact_lock(415092005, $1::int)", [id])
+		const lockBeds = [...new Set(normalized.map(x => x.bed_id))]
+		await lockPlacementTargets(tx, lockBeds, normalized.map(x => x.resident_id))
+		const profiles = new Map()
+		for (const [i, it] of normalized.entries()) {
+			if (!it.resident_id) {
+				const name = it.profile.full_name.trim()
+				const tab = String(it.profile.tab_number || "").trim()
+				const key = tab ? `tab:${tab.toLowerCase()}` : `name:${name.toLowerCase()}`
+				if (!profiles.has(key)) {
+					const existing = await tx.prepare(
+						"SELECT id FROM residents WHERE (? <> '' AND LOWER(tab_number) = LOWER(?)) OR LOWER(full_name) = LOWER(?) LIMIT 1",
+					).get(tab, tab, name)
+					if (existing) throw Object.assign(new Error(`Строка ${i + 1}: профиль уже существует. Выберите его из базы.`), { status: 409 })
+					const created = await tx.prepare(
+						"INSERT INTO residents (full_name, tab_number, company, department) VALUES (?,?,?,?)",
+					).run(name, tab || null, String(it.profile.company || "").trim() || null, String(it.profile.department || "").trim() || null)
+					profiles.set(key, created.lastInsertRowid)
+				}
+				it.resident_id = profiles.get(key)
 			}
-			const block = await findBlock(it.bed_id, it.date_from, it.date_to, tx)
-			if (block) {
-				throw Object.assign(new Error(`Номер на ремонте: ${block.date_from} – ${block.date_to}`), { status: 409 })
-			}
-			await tx
-				.prepare("INSERT INTO placements (bed_id, resident_id, status_id, stage, date_from, date_to, comment) VALUES (?,?,?,?,?,?,?)")
-				.run(it.bed_id, it.resident_id, statusByStage.get(it.stage), it.stage, it.date_from, it.date_to, it.comment)
+			await checkPlacement(tx, it, 0, `Строка ${i + 1}: `)
+			await tx.prepare(
+				"INSERT INTO placements (bed_id, resident_id, status_id, stage, date_from, date_to, comment) VALUES (?,?,?,?,?,?,?)",
+			).run(it.bed_id, it.resident_id, statusByStage.get(it.stage), it.stage, it.date_from, it.date_to, it.comment)
 		}
 		const hidRows = await tx
 			.query("SELECT DISTINCT rm.hotel_id FROM beds b JOIN rooms rm ON rm.id = b.room_id WHERE b.id = ANY($1::int[])", [lockBeds])
@@ -2568,19 +2631,14 @@ api.put("/placements/:id", requireRole("editor"), async (req, res) => {
 	// В карточке брони состояние выбирают осознанно — разрешаем любое (например, внести
 	// задним числом «Выехал» или вернуть ошибочно отменённую). Быстрые кнопки в шахматке
 	// идут через /stage и там переходы по-прежнему строгие.
-	const conflict = await findConflict(bedId, date_from, date_to, req.params.id)
-	if (conflict) {
-		return res.status(409).json({
-			error: `Место занято: ${conflict.who} (${conflict.date_from} – ${conflict.date_to})`,
-		})
-	}
-	if (stage !== "cancelled") {
-		const block = await findBlock(bedId, date_from, date_to)
-		if (block) return res.status(409).json({ error: `Номер на ремонте: ${block.date_from} – ${block.date_to}${block.reason ? ` · ${block.reason}` : ""}` })
-	}
  await db.tx(async (tx) => {
-  for (const id of [...new Set([Number(current.bed_id), Number(bedId)])].sort((a,b) => a-b)) await tx.query("SELECT pg_advisory_xact_lock(415092003, $1::int)", [id])
-  if (stage !== "cancelled" && await findConflict(bedId, date_from, date_to, req.params.id, tx)) throw Object.assign(new Error("Место только что заняли. Обновите календарь."), { status: 409 })
+  await lockPlacementTargets(tx, [current.bed_id, bedId], [resident_id])
+  const latest = await tx.prepare("SELECT bed_id, stage FROM placements WHERE id = ? FOR UPDATE").get(req.params.id)
+  if (!latest || latest.bed_id !== current.bed_id || latest.stage !== current.stage) {
+   throw Object.assign(new Error("Размещение изменилось, обновите календарь"), { status: 409 })
+  }
+  if (stage !== "cancelled") await checkPlacement(tx, { bed_id: bedId, resident_id, date_from, date_to }, req.params.id)
+
 	await tx.prepare("UPDATE placements SET bed_id=?, resident_id=?, status_id=?, stage=?, date_from=?, date_to=?, comment=? WHERE id=?").run(
 		bedId,
 		resident_id || null,
@@ -2598,16 +2656,19 @@ api.put("/placements/:id", requireRole("editor"), async (req, res) => {
 api.post("/placements/:id/stage", requireRole("editor"), async (req, res) => {
 	const stage = req.body?.stage
 	if (!STAGES.includes(stage)) return res.status(400).json({ error: "Неизвестная стадия брони" })
-	const current = await db.prepare("SELECT p.stage, p.bed_id, b.room_id FROM placements p JOIN beds b ON b.id = p.bed_id WHERE p.id = ?").get(req.params.id)
+	const current = await db.prepare(
+		"SELECT p.*, b.room_id FROM placements p JOIN beds b ON b.id = p.bed_id WHERE p.id = ?",
+	).get(req.params.id)
 	if (!current) return res.status(404).json({ error: "Размещение не найдено" })
-	if (!canTransition(current.stage, stage)) {
-		return res.status(409).json({ error: "Недопустимый переход стадии брони" })
-	}
-	// Вместе со стадией меняется и цвет, если у брони стандартный (привязанный) статус
-	const cur = await db.prepare("SELECT status_id FROM placements WHERE id = ?").get(req.params.id)
-	const statusId = await resolveStatus(cur.status_id, stage)
+	const statusId = await resolveStatus(current.status_id, stage)
 	await db.tx(async (tx) => {
-		await tx.query("SELECT pg_advisory_xact_lock(415092003, $1::int)", [current.bed_id])
+		await lockPlacementTargets(tx, [current.bed_id], [current.resident_id])
+		const latest = await tx.prepare("SELECT * FROM placements WHERE id = ? FOR UPDATE").get(req.params.id)
+		if (!latest || latest.bed_id !== current.bed_id || latest.resident_id !== current.resident_id ||
+			latest.status_id !== current.status_id || !canTransition(latest.stage, stage)) {
+			throw Object.assign(new Error("Размещение изменилось или переход стадии недопустим"), { status: 409 })
+		}
+		if (stage === "expected" || stage === "checked_in") await checkPlacement(tx, latest, req.params.id)
 		await tx.prepare("UPDATE placements SET stage = ?, status_id = ? WHERE id = ?").run(stage, statusId, req.params.id)
 	})
 	broadcastToStaff("rack:changed", { hotelId: await roomHotelId(current.room_id) })
@@ -2683,6 +2744,39 @@ api.get("/report/resident/:id", async (req, res) => {
 // Импорт кадровой выгрузки. Два шага: ?dry=1 — только разбор и план (что добавится,
 // что обновится, что пропущено), без записи; без dry — то же самое, но с записью.
 // Оператор видит план до того, как в базе что-то поменялось.
+const residentImportFields = { name: "ФИО", tab: "Таб. №", company: "Организация", department: "Подразделение",
+		position: "Должность", phone: "Телефон", note: "Примечание" }
+
+function validResidentImportOptions(mode, updateFields) {
+	return ["both", "create", "update"].includes(mode) && (updateFields === undefined ||
+		(Array.isArray(updateFields) && updateFields.every(k => Object.hasOwn(residentImportFields, k) || k === "rotation")))
+}
+
+api.post("/import/residents/ldap", requireRole("admin"), uploadLimit(1), async (req, res) => {
+	if (!ldap.readResidents) return res.status(503).json({ error: "Импорт LDAP ещё не настроен" })
+	const { mode = "both", updateFields, rotation = null, previewId } = req.body || {}
+	const dry = req.query.dry === "1"
+	if (!validResidentImportOptions(mode, updateFields)) return res.status(400).json({ error: "Некорректные настройки импорта" })
+	const resolvedRotation = await validRotationId(rotation)
+	if (resolvedRotation === undefined) return res.status(400).json({ error: "Вахта не найдена" })
+	if (!dry && !/^[a-f0-9]{64}$/.test(previewId ?? "")) return res.status(409).json({ error: "Сначала проверьте предпросмотр" })
+	let entries
+	try {
+		entries = await ldap.readResidents()
+	} catch {
+		return res.status(503).json({ error: "Не удалось прочитать ветку LDAP. Проверьте подключение, права чтения и размер выборки." })
+	}
+	const rows = entries.map((entry, i) => ({
+		line: i + 1,
+		rec: {
+			full_name: entry.name, tab_number: entry.tab || null, company: entry.company || null,
+			department: entry.department || null, position: entry.position || null, phone: entry.phone || null,
+			note: null, rotation: resolvedRotation,
+		},
+	}))
+	return runResidentImport(res, { rows, dry, mode, updateFields, previewId, requirePreview: true, directory: true })
+})
+
 api.post("/import/residents", requireRole("editor"), uploadLimit(1), upload.single("file"), async (req, res) => {
 	if (!req.file) return res.status(400).json({ error: "Файл не получен" })
 	const dry = req.query.dry === "1"
@@ -2702,20 +2796,16 @@ api.post("/import/residents", requireRole("editor"), uploadLimit(1), upload.sing
 		return res.status(400).json({ error: "Некорректные настройки импорта" })
 	}
 	const { sheet = 0, headerRow = 1, mapping, updateFields, mode = "both", rotation = null, previewId } = options
-	const fields = { name: "ФИО", tab: "Таб. №", company: "Организация", department: "Подразделение",
-		position: "Должность", phone: "Телефон", note: "Примечание" }
 	const ws = Number.isInteger(sheet) && wb.worksheets[sheet]
 	if (!ws) return res.status(400).json({ error: "Выберите лист Excel" })
 	if (ws.rowCount > 10000 || ws.columnCount > 64) return res.status(413).json({ error: "Максимум 10000 строк и 64 колонки" })
 	const resolvedRotation = await validRotationId(rotation)
 	if (!Number.isInteger(headerRow) || headerRow < 0 || headerRow > ws.rowCount ||
-		!["both", "create", "update"].includes(mode) ||
-		resolvedRotation === undefined ||
-		(updateFields !== undefined && (!Array.isArray(updateFields) || !updateFields.every(k => Object.hasOwn(fields, k) || k === "rotation")))) {
+		resolvedRotation === undefined || !validResidentImportOptions(mode, updateFields)) {
 		return res.status(400).json({ error: "Некорректные настройки импорта" })
 	}
 	if (mapping !== undefined && (!mapping || typeof mapping !== "object" || Array.isArray(mapping) ||
-		Object.entries(mapping).some(([k, v]) => !Object.hasOwn(fields, k) || !Number.isInteger(v) || v < -1 || v >= ws.columnCount))) {
+		Object.entries(mapping).some(([k, v]) => !Object.hasOwn(residentImportFields, k) || !Number.isInteger(v) || v < -1 || v >= ws.columnCount))) {
 		return res.status(400).json({ error: "Некорректное сопоставление колонок" })
 	}
 
@@ -2755,8 +2845,26 @@ api.post("/import/residents", requireRole("editor"), uploadLimit(1), upload.sing
 		return res.status(400).json({ error: "Каждую колонку Excel можно сопоставить только одному полю" })
 	}
 	const at = (row, idx) => idx >= 0 ? row[idx].trim() : ""
+	const records = rows.map(({ line, values }) => {
+		const rawName = at(values, cols.name)
+		return { line, rawName, rec: {
+			full_name: isFio(rawName) ? titleCase(rawName) : "",
+			tab_number: at(values, cols.tab) || null, rotation: resolvedRotation,
+			company: at(values, cols.company) || null, department: at(values, cols.department) || null,
+			position: at(values, cols.position) || null, phone: at(values, cols.phone) || null, note: at(values, cols.note) || null,
+		} }
+	})
+	const columns = Object.fromEntries(Object.entries(residentImportFields).map(([k, label]) => [
+		label, cols[k] >= 0 ? headers[cols[k]] || `колонка ${cols[k] + 1}` : null,
+	]))
+	return runResidentImport(res, {
+		rows: records, dry, mode, updateFields, previewId, requirePreview: req.body.options !== undefined, columns,
+	})
+})
+
+async function runResidentImport(res, { rows, dry, mode, updateFields, previewId, requirePreview, columns, directory = false }) {
 	const contactFields = ["company", "department", "position", "phone", "note"]
-	const updates = new Set(updateFields ?? Object.keys(fields))
+	const updates = new Set(updateFields ?? Object.keys(residentImportFields))
 	const nameKey = s => s.trim().toLowerCase().replace(/ё/g, "е").replace(/\s+/g, " ")
 	const tabKey = s => String(s ?? "").replace(/\s+/g, "").toUpperCase()
 
@@ -2775,19 +2883,27 @@ api.post("/import/residents", requireRole("editor"), uploadLimit(1), upload.sing
 		const seenTabs = new Set()
 		const seenIds = new Set()
 		const seenNames = new Set()
-		for (const { line, values } of rows) {
-			const rawName = at(values, cols.name)
+		const directoryTabs = new Map()
+		if (directory) {
+			for (const { rec } of rows) {
+				const tab = tabKey(rec.tab_number)
+				directoryTabs.set(tab, (directoryTabs.get(tab) || 0) + 1)
+			}
+		}
+		for (const { line, rec, rawName = rec.full_name } of rows) {
 			const skip = reason => plan.push({ action: "skip", line, name: rawName, reason })
-			if (!isFio(rawName)) {
+			if (!rec.full_name) {
 				skip(rawName ? "Не похоже на ФИО" : "ФИО не заполнено")
 				continue
 			}
-			const rec = { full_name: titleCase(rawName), tab_number: at(values, cols.tab) || null, rotation }
-			for (const f of contactFields) rec[f] = at(values, cols[f]) || null
 			const tab = tabKey(rec.tab_number)
+			if (directory && (!tab || directoryTabs.get(tab) > 1)) {
+				skip(tab ? "Табельный номер повторяется в LDAP" : "В LDAP отсутствует однозначный табельный номер")
+				continue
+			}
 			const name = nameKey(rec.full_name)
 			if ((tab && seenTabs.has(tab)) || (!tab && seenNames.has(name))) {
-				skip("Повтор строки в файле")
+				skip("Повтор строки в источнике")
 				continue
 			}
 			if (tab) seenTabs.add(tab)
@@ -2797,7 +2913,7 @@ api.post("/import/residents", requireRole("editor"), uploadLimit(1), upload.sing
 				skip("Табельный номер встречается у нескольких профилей")
 				continue
 			}
-			if (!exact && (names.length > 1 || (tab && names[0]?.tab_number))) {
+			if (!exact && (names.length > 1 || (tab && names[0]?.tab_number) || (directory && names.length))) {
 				skip("ФИО совпало, но профиль нельзя однозначно определить по табельному номеру")
 				continue
 			}
@@ -2817,7 +2933,7 @@ api.post("/import/residents", requireRole("editor"), uploadLimit(1), upload.sing
 			seenIds.add(match.id)
 			const patch = {}
 			const changes = []
-			const change = (field, key, value, label = fields[field]) => {
+			const change = (field, key, value, label = residentImportFields[field]) => {
 				if (updates.has(field) && value !== null && value !== match[key]) {
 					patch[key] = value
 					changes.push({ field: label, from: match[key], to: value })
@@ -2832,14 +2948,14 @@ api.post("/import/residents", requireRole("editor"), uploadLimit(1), upload.sing
 		return plan
 	}
 
-	const hash = plan => crypto.createHash("sha256").update(JSON.stringify(plan)).digest("hex")
+	const hash = plan => crypto.createHash("sha256").update(JSON.stringify([directory, plan])).digest("hex")
 	let plan
 	if (dry) plan = await buildPlan(db)
 	else {
 		const stale = await db.tx(async t => {
 			await t.query("LOCK TABLE residents IN SHARE ROW EXCLUSIVE MODE")
 			plan = await buildPlan(t)
-			if (req.body.options !== undefined && hash(plan) !== previewId) return true
+			if (requirePreview && hash(plan) !== previewId) return true
 			const ins = t.prepare("INSERT INTO residents (full_name, tab_number, company, department, position, phone, note, rotation) VALUES (?,?,?,?,?,?,?,?)")
 			const upd = t.prepare(
 				`UPDATE residents SET full_name = COALESCE(?, full_name), tab_number = COALESCE(?, tab_number),
@@ -2866,14 +2982,11 @@ api.post("/import/residents", requireRole("editor"), uploadLimit(1), upload.sing
 	res.json({
 		dry, previewId: hash(plan), rows: rows.length, imported: count("new"),
 		updated: count("update"), same: count("same"), skipped: count("skip"),
-		columns: Object.fromEntries(Object.entries(fields).map(([k, label]) => [
-			label, cols[k] >= 0 ? headers[cols[k]] || `колонка ${cols[k] + 1}` : null,
-		])),
+		columns,
 		plan: plan.map(({ rec, patch, ...p }) => ({ ...p, tab: rec?.tab_number || null,
 			department: rec?.department || null, position: rec?.position || null, rotation: rec?.rotation ?? null })),
 	})
-
-})
+}
 
 // Выгрузка проживающих в том же виде, в каком их принимает импорт: файл можно
 // поправить в Excel и загрузить обратно — сопоставление пойдёт по табельному.

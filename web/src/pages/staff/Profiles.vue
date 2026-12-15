@@ -160,7 +160,7 @@ async function saveResidentsBulk(payload) {
 		resGridSaving.value = false
 	}
 }
-const showImport = ref(false)
+const showImport = ref("")
 const norm = (s) => String(s || "").toLowerCase().replace(/ё/g, "е")
 const uniq = (key) => [...new Set(residents.value.map((r) => r[key]).filter(Boolean))].sort((a, b) => a.localeCompare(b, "ru"))
 const companies = computed(() => uniq("company"))
@@ -204,7 +204,7 @@ function resetFilters() {
 	fStatus.value = "all"
 }
 function onImported() {
-	showImport.value = false
+	showImport.value = ""
 	loadResidents()
 }
 const stayTo = (v) => new Date(v + "T00:00:00").toLocaleDateString("ru-RU", { day: "numeric", month: "short" })
@@ -466,7 +466,8 @@ const fmt = (d) => dateTime(d, { dateStyle: "medium" })
 			<template #actions>
 				<template v-if="view === 'residents'">
 					<Button icon="download" @click="download('/export/residents')">Экспорт</Button>
-					<Button v-if="canEdit" icon="upload" @click="showImport = true">Импорт из Excel</Button>
+					<Button v-if="canEdit" icon="upload" @click="showImport = 'excel'">Импорт из Excel</Button>
+					<Button v-if="canAdmin" icon="upload" @click="showImport = 'ldap'">Импорт из LDAP</Button>
 					<Button v-if="canEdit" icon="bed" @click="bulkPlaceIds = []">Массовое заселение</Button>
 					<Button v-if="canAdmin" icon="key" @click="bulkIssue">Доступ всем</Button>
 					<Button v-if="canEdit" variant="primary" icon="plus" @click="newResident">Вахтовик</Button>
@@ -807,7 +808,7 @@ const fmt = (d) => dateTime(d, { dateStyle: "medium" })
 			</template>
 		</Drawer>
 
-		<ImportResidents v-if="showImport" @close="showImport = false" @done="onImported" />
+		<ImportResidents v-if="showImport" :ldap-source="showImport === 'ldap'" @close="showImport = ''" @done="onImported" />
 		<BulkPlacementModal
 			v-if="bulkPlaceIds !== null"
 			:initial-resident-ids="bulkPlaceIds"
